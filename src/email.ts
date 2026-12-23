@@ -1,19 +1,52 @@
 /**
  * The emails the service sends, through Cloudflare Email Service (the EMAIL
- * send_email binding) or the service createProgram's email option names. Transactional only, as plain text with a light HTML copy.
+ * send_email binding) or the service createProgram's email option names.
+ * Transactional only, as plain text with a light HTML copy.
  */
 
 import { programName, joinNames, offeredProducts, program } from "./config"
 import { CODE_HELP } from "./codes"
 import type { Env } from "./env"
 import { esc } from "./html"
+import { isSvg, palette } from "./look"
+
+/** A link of the service's own. `label` is what its button says in a branded email. */
+export interface Link {
+  url: string
+  label: string
+}
 
 export interface Message {
   to: string
   subject: string
-  /** A paragraph that is a bare URL becomes a link in the HTML copy. */
-  paragraphs: string[]
+  /** Text is only ever text: some of it is typed by strangers, so a URL in it gets no link or button. */
+  paragraphs: (string | Link)[]
   replyTo?: string
+}
+
+const FONT = "font:15px/1.5 -apple-system,BlinkMacSystemFont,'Segoe UI',Roboto,sans-serif"
+
+/** The HTML copy. With a look, it has the logo or company name on top, and a button above each link. */
+function emailHtml(msg: Message): string {
+  const { look, company } = program()
+  const { accent, onAccent } = palette(look)
+  const html = msg.paragraphs
+    .map((p) => {
+      if (typeof p === "string") return `<p>${esc(p).replace(/\n/g, "<br>")}</p>`
+      const url = esc(p.url)
+      if (!look) return `<p><a href="${url}">${url}</a></p>`
+      return `<p><a href="${url}" style="display:inline-block;background:${accent};color:${onAccent};padding:10px 18px;font-weight:600;text-decoration:none">${esc(p.label)}</a></p>
+<p style="font-size:13px;color:#5c5c68;word-break:break-all">Or open this link: <a href="${url}" style="color:#5c5c68">${url}</a></p>`
+    })
+    .join("\n")
+  if (!look) return `<div style="${FONT};max-width:560px">${html}</div>`
+  // Dark on white whatever the scheme: mail apps recolor dark emails, each in its own way.
+  const logo = look.emailLogo ?? (look.logo && !isSvg(look.logo) ? look.logo : undefined)
+  const top = logo
+    ? `<img src="${esc(logo)}" alt="${esc(company)}" height="40" style="display:block;height:40px;width:auto;border:0">`
+    : `<strong style="font-size:18px">${esc(company)}</strong>`
+  return `<div style="background:#ffffff;color:#18181b;padding:24px;${FONT}"><div style="max-width:560px"><div style="border-bottom:2px solid ${accent};padding-bottom:14px;margin-bottom:20px">${top}</div>
+${html}</div></div>`
 }
 
 /** Sends one message. Logs and returns false if email isn't configured or the send fails. */
@@ -22,20 +55,13 @@ export async function sendEmail(env: Env, msg: Message): Promise<boolean> {
     console.error(`[email] not configured; "${msg.subject}" not sent`)
     return false
   }
-  const html = msg.paragraphs
-    .map((p) =>
-      /^https:\/\/\S+$/.test(p)
-        ? `<p><a href="${esc(p)}">${esc(p)}</a></p>`
-        : `<p>${esc(p).replace(/\n/g, "<br>")}</p>`,
-    )
-    .join("\n")
   try {
     await env.EMAIL.send({
       to: msg.to,
       from: { email: env.EMAIL_FROM, name: programName() },
       subject: msg.subject,
-      text: msg.paragraphs.join("\n\n") + "\n",
-      html: `<div style="font:15px/1.5 -apple-system,BlinkMacSystemFont,'Segoe UI',Roboto,sans-serif;max-width:560px">${html}</div>`,
+      text: msg.paragraphs.map((p) => (typeof p === "string" ? p : p.url)).join("\n\n") + "\n",
+      html: emailHtml(msg),
       ...(msg.replyTo ? { replyTo: msg.replyTo } : {}),
     })
     return true
@@ -53,7 +79,7 @@ export function loginLinkEmail(to: string, name: string, link: string): Message 
     paragraphs: [
       `Hi ${name},`,
       "Open this link to sign in to your partner portal. It works once, for the next 15 minutes.",
-      link,
+      { url: link, label: "Sign in" },
       "If you didn't ask for it, ignore this email; nobody can sign in without the link.",
     ],
   }
@@ -68,7 +94,7 @@ export function welcomeEmail(to: string, name: string, code: string, link: strin
       `Hi ${name},`,
       `Your application is approved. Your partner code is ${code.toUpperCase()}, and it works on ${names.length === 2 ? "both " : ""}${joinNames(names)}.`,
       "Sign in to the partner portal for your links, the program terms and, as sales come in, what you've earned. This link works once, within 7 days:",
-      link,
+      { url: link, label: "Open your portal" },
       "After that, ask for a new link at any time from the portal's sign-in page.",
     ],
     replyTo,
@@ -83,7 +109,7 @@ export function confirmEmailEmail(to: string, name: string, link: string): Messa
     paragraphs: [
       `Hi ${name},`,
       `Open this link to make this address the sign-in email of your ${program().company} partner account. It works once, within 24 hours, and signs you in.`,
-      link,
+      { url: link, label: "Confirm this address" },
       "If you didn't ask for this, ignore this email and nothing changes.",
     ],
   }
@@ -98,6 +124,27 @@ export function accountChangedEmail(to: string, name: string, changes: string[],
       `Hi ${name},`,
       `These details of your ${program().company} partner account were just changed:\n${changes.map((c) => `- ${c}`).join("\n")}`,
       "If you didn't make this change, reply to this email right away, before the next payout.",
+    ],
+    replyTo,
+  }
+}
+
+/** Tells a partner that a payout was recorded. `link` is the portal's payouts page, for a partner who can sign in. */
+export function payoutEmail(
+  to: string,
+  name: string,
+  payout: { amount: string; paypalRef: string; paypalEmail: string },
+  link: string | null,
+  replyTo?: string,
+): Message {
+  return {
+    to,
+    subject: `${program().company} paid you ${payout.amount}`,
+    paragraphs: [
+      `Hi ${name},`,
+      `We sent you ${payout.amount} through PayPal${payout.paypalEmail ? `, to ${payout.paypalEmail}` : ""}, for your ${program().company} partner commissions. The PayPal reference is ${payout.paypalRef}.`,
+      ...(link ? ["Your portal shows the sales it covers:", { url: link, label: "See your payouts" }] : []),
+      program().look?.payoutSignOff ?? "Thank you for recommending us.",
     ],
     replyTo,
   }
@@ -123,7 +170,7 @@ export function applicationEmail(
         : `${a.name} <${a.email}> applied to the partner program.`,
       ...codeNote(a.typedCode, a.requestedCode, existing),
       a.about || "(No notes.)",
-      adminUrl,
+      { url: adminUrl, label: "Open the admin" },
     ],
     replyTo: a.email,
   }

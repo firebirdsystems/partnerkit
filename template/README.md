@@ -161,6 +161,49 @@ example config does, and the service serves a built-in page at
 routes take precedence, so the page is never shown, and the service logs a
 warning when the page is requested. On a site elsewhere, any path is fine.
 
+## Colors and logo
+
+The portal, the admin and the built-in program page are dark with orange
+unless the config says otherwise. `look` in `program.config.ts` changes them:
+
+```ts
+look: {
+  scheme: "light",
+  colors: { accent: "#1a5c3d" },
+  logo: "https://example.com/logo.svg",
+  emailLogo: "https://example.com/logo.png",
+  payoutSignOff: "Thanks for spreading the word.",
+  css: "h1, h2 { font-family: Georgia, serif }",
+},
+```
+
+Every part is optional. The accent is used for links as well as buttons, so
+choose one that reads well on the background.
+
+Emails get the logo, or your company's name without one, and a button in the
+accent color. They are always dark text on white. Many mail apps can't show an
+SVG, so give `emailLogo` a PNG or JPEG if your logo is one. `payoutSignOff`
+replaces the last line of the email a partner gets when you pay them. Without
+`look`, emails stay plain.
+
+## Payouts and public totals
+
+A balance under $25 rolls over to the next month. `minimumPayout: 50` in
+`program.config.ts` makes that $50; the portal and the program page show the
+amount you set. Partners get an email each time you record a payout.
+
+`showTotals: true` tells the public how many partners you have paid and about
+how much in all. It appears on the built-in program page, and as `totals` in
+`/.well-known/partner-program.json`, which your own site can read. So that it
+never gives away what one partner earned, it:
+
+- shows nothing until you have paid 5 partners
+- changes only once 5 different partners have been paid since the last change,
+  so a month with fewer payouts is added later, together with the next
+- counts whole months, each from a day after it ends, so this month's payouts
+  aren't in it yet
+- rounds amounts down, to two figures
+
 ## Another email service
 
 Email goes through Cloudflare unless `worker.ts` names another service. For

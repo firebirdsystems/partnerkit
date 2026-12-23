@@ -20,7 +20,7 @@
 import { accessEmail } from "./access"
 import { minimumPayout, recordPayout, type CommissionRow } from "./commissions"
 import { productIds, productName, program } from "./config"
-import { welcomeEmail } from "./email"
+import { payoutEmail, sendEmail, welcomeEmail } from "./email"
 import { CODE_HELP, CODE_PATTERN, normalizeCode } from "./codes"
 import { isUniqueViolation } from "./d1"
 import type { Env, Product } from "./env"
@@ -78,7 +78,7 @@ export async function handleAdmin(req: Request, env: Env): Promise<Response> {
     if (field instanceof Response) return field
 
     if (path === "/admin/partners") return addPartner(env, url.origin, field)
-    if (path === "/admin/payouts") return payout(env, field, admin)
+    if (path === "/admin/payouts") return payout(env, url.origin, field, admin)
     const m = /^\/admin\/partners\/(\d+)\/(approve|decline|edit|code|status|rates|invite|confirm-paypal)$/.exec(path)
     if (m) return partnerAction(env, url.origin, Number(m[1]), m[2], field)
     return new Response("Not found", { status: 404 })
@@ -683,7 +683,7 @@ async function partnerAction(
   return new Response("Not found", { status: 404 })
 }
 
-async function payout(env: Env, field: (k: string) => string, admin: string): Promise<Response> {
+async function payout(env: Env, origin: string, field: (k: string) => string, admin: string): Promise<Response> {
   const partnerId = Number(field("partner_id"))
   const currency = field("currency").toLowerCase()
   const ref = field("paypal_ref")
@@ -705,9 +705,15 @@ async function payout(env: Env, field: (k: string) => string, admin: string): Pr
   // Refuse only a payment to the address on hold. One already sent still has to
   // be recorded, whether the admin says so or the page showed the old address.
   const partner = await env
-    .DB!.prepare("SELECT paypal_email, paypal_changed_at FROM partners WHERE id = ?")
+    .DB!.prepare("SELECT name, email, status, paypal_email, paypal_changed_at FROM partners WHERE id = ?")
     .bind(partnerId)
-    .first<{ paypal_email: string | null; paypal_changed_at: string | null }>()
+    .first<{
+      name: string
+      email: string
+      status: string
+      paypal_email: string | null
+      paypal_changed_at: string | null
+    }>()
   const heldUntil = paypalHeldUntil(partner?.paypal_changed_at ?? null)
   const paidTo = field("paypal_email")
   if (!sent && heldUntil && (!paidTo || paidTo === partner?.paypal_email)) {
@@ -721,7 +727,26 @@ async function payout(env: Env, field: (k: string) => string, admin: string): Pr
     return back("/admin/payouts", "err", "Enter the amount sent, such as 30.00.")
   }
   const result = await recordPayout(env, partnerId, currency, ref, admin, expected, sent)
-  if (result.ok) return back("/admin/payouts", "msg", `Recorded ${money(result.amountCents, currency)} (${result.id}).`)
+  if (result.ok) {
+    const amount = money(result.amountCents, currency)
+    const told =
+      partner &&
+      (await sendEmail(
+        env,
+        payoutEmail(
+          partner.email,
+          partner.name,
+          { amount, paypalRef: ref, paypalEmail: paidTo },
+          partner.status === "active" ? `${origin}/portal/payouts` : null,
+          env.ADMIN_EMAIL,
+        ),
+      ))
+    return back(
+      "/admin/payouts",
+      "msg",
+      `Recorded ${amount} (${result.id}).${told ? "" : " The email telling the partner could not be sent."}`,
+    )
+  }
   if (result.balanceCents === undefined || expected === null) return back("/admin/payouts", "err", result.error)
 
   const was = money(expected, currency)

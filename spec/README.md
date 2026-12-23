@@ -39,8 +39,18 @@ Everything here is already public on the program's own page.
   - `months`: how long a customer's payments earn, from their first commissioned payment; `null` for no
     limit, and for a one-time sale
   - `hold_days`: days before a commission can be paid out
+- `totals`: what the program has paid out. Only in a program that chooses to show it. Payouts are added a
+  whole month or more at a time, each currency on its own, once they went to at least 5 partners, so a change
+  in the totals never comes from fewer. A month counts from a day after it ends (UTC):
+  - `as_of`: the end of the newest month counted. Older payouts may still be waiting to be added.
+  - `partners_paid`: how many partners the counted payouts went to
+  - `paid_out[]`: each `currency`, and `at_least`, the total rounded down to two figures, in the
+    currency's smallest unit
 
 A partner may have terms of their own; the feed gives those.
+
+The program reports its totals itself, and nothing here proves them. Software
+that shows them should say so.
 
 ## Program status
 

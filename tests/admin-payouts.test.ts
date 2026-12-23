@@ -1,4 +1,6 @@
-import { describe, expect, it } from "vitest"
+import { afterEach, describe, expect, it, vi } from "vitest"
+import { checkProgram, configure, program } from "../src/config"
+import { commonTerms } from "../src/portal"
 import { insertCommission } from "./helpers/fixtures"
 import { ADMIN, location, rowsAfter, setupAdmin, textRowsAfter } from "./helpers/admin-harness"
 
@@ -318,5 +320,100 @@ describe("recording a payout", () => {
       paypal_ref: "PP-123",
       created_by: "admin@works.example",
     })
+  })
+})
+
+describe("the payout email", () => {
+  const record = (id: number, over: Record<string, string> = {}) =>
+    t.post("/admin/payouts", {
+      partner_id: String(id),
+      currency: "usd",
+      paypal_ref: "PP-1",
+      paypal_email: "pp@example.com",
+      amount_cents: "3000",
+      ...over,
+    })
+
+  it("tells the partner the amount, where it went and its reference", async () => {
+    t.env.ADMIN_EMAIL = ADMIN
+    await record(payable(3000))
+    expect(t.email.sent).toHaveLength(1)
+    expect(t.email.sent[0]).toMatchObject({
+      to: "sarah@example.com",
+      subject: "Example Works paid you $30.00",
+      replyTo: ADMIN,
+    })
+    expect(t.email.sent[0]!.text).toBe(`Hi Sarah,
+
+We sent you $30.00 through PayPal, to pp@example.com, for your Example Works partner commissions. The PayPal reference is PP-1.
+
+Your portal shows the sales it covers:
+
+https://partners.works.example/portal/payouts
+
+Thank you for recommending us.
+`)
+  })
+
+  it("gives the amount sent, not the balance, and no address it wasn't told", async () => {
+    await record(payable(1500), { sent: "1", amount_cents: "", amount: "30.00", paypal_email: "" })
+    expect(t.email.sent[0]!.text).toContain("We sent you $30.00 through PayPal, for your")
+  })
+
+  it("has no portal link for a partner who can't sign in", async () => {
+    await record(payable(3000, { status: "disabled" }))
+    expect(t.email.sent[0]!.text).not.toContain("/portal")
+  })
+
+  it("isn't sent when nothing is recorded", async () => {
+    const id = payable(1500)
+    await record(id)
+    await record(id, { amount_cents: "1500" })
+    expect(paid()).toBe(0)
+    expect(t.email.sent).toEqual([])
+  })
+
+  it("is sent once for a form sent twice", async () => {
+    const id = payable(3000)
+    await record(id)
+    await record(id)
+    expect(t.email.sent).toHaveLength(1)
+  })
+
+  it("doesn't undo the payout when it fails, and says so", async () => {
+    vi.spyOn(console, "error").mockImplementation(() => {})
+    t.env.EMAIL = { send: () => Promise.reject(new Error("no")) }
+    const { msg } = location(await record(payable(3000)))
+    expect(msg).toMatch(/^Recorded \$30\.00 \(po_[0-9a-f]{32}\)\. The email telling the partner could not be sent\.$/)
+    expect(paid()).toBe(1)
+  })
+})
+
+describe("a program with its own minimum payout", () => {
+  const EXAMPLE = program()
+  afterEach(() => void configure(EXAMPLE))
+
+  it("shows and applies it", async () => {
+    configure({ ...EXAMPLE, minimumPayout: 50 })
+    const id = payable(4999)
+    const [row] = rowsAfter((await t.get("/admin/payouts")).html, "<h1>Payable balances</h1>")
+    expect(row[4]).toContain("below $50.00; rolls over")
+    const form = { partner_id: String(id), currency: "usd", paypal_ref: "PP-1" }
+    expect(location(await t.post("/admin/payouts", form)).err).toContain("below the minimum payout")
+    expect(commonTerms(["usd"]).join()).toContain("reaches $50.00")
+    configure({ ...EXAMPLE, minimumPayout: 49 })
+    expect(location(await t.post("/admin/payouts", form)).msg).toMatch(/^Recorded \$49\.99/)
+  })
+
+  it.each([0, -5, 2.5, "50", null])("refuses %s", (minimumPayout) => {
+    expect(() => checkProgram({ ...EXAMPLE, minimumPayout: minimumPayout as number })).toThrow(
+      "program.config: minimumPayout must be a whole number, 1 or more",
+    )
+  })
+
+  it("refuses a showTotals that isn't true or false", () => {
+    expect(() => checkProgram({ ...EXAMPLE, showTotals: "yes" as unknown as boolean })).toThrow(
+      "program.config: showTotals must be true or false",
+    )
   })
 })

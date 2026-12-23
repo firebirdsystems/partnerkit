@@ -10,6 +10,20 @@ the template's `npm run deploy` applies it before the new code goes up.
 
 ## Unreleased
 
+## 0.2.0
+
+- `look` in the program config sets the colors, logo and CSS of the portal,
+  the admin and the built-in program page. Without it, they look as before.
+  Emails take the logo and accent color too.
+- `showTotals` in the program config shows the public how many partners have
+  been paid and about how much, on the built-in program page and in the
+  program description. Off by default.
+- Partners now get an email when you record a payout.
+- A web address typed into an application is no longer made a link in the
+  email about it.
+- `minimumPayout` in the program config changes the smallest balance you pay
+  out, which was always 25.
+
 ## 0.1.0
 
 First release.

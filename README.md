@@ -16,7 +16,8 @@ stays in your own database.
   commission as it comes in (with no customer details), CSV export, and
   tokens for a JSON feed.
 - **An admin** behind Cloudflare Access: applications, partners, per-partner
-  rates, and payouts recorded against what is payable.
+  rates, and payouts recorded against what is payable. Partners get an email
+  when you record one.
 - **A program page** with your terms and an application form, served when
   the config's `site` is the service itself, for a company with no site of
   its own to put one on.

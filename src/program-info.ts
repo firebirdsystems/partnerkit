@@ -6,13 +6,15 @@
  *   GET /.well-known/partner-program-status.json   Whether Stripe events and the daily run are recent
  *
  * No token needed: the first repeats the program page, and the second says
- * only "within the last N days", never how often or how much.
+ * only "within the last N days", never how often or how much. The first adds
+ * what the program has paid out if the config sets showTotals (see totals.ts).
  */
 
 import { cookieDays, offeredProducts, program, programPath, secretName } from "./config"
 import { siteUrl, type Env } from "./env"
 import { underRateLimit, clientIp, json } from "./http"
 import { DAY_MS, now } from "./time"
+import { publicTotals } from "./totals"
 import { SOFTWARE_VERSION } from "./version"
 
 /** Version of both documents' shape. Adding a field keeps it; changing or removing one needs a new version. */
@@ -35,7 +37,7 @@ export async function handleProgramInfo(req: Request, env: Env): Promise<Respons
   if (req.method !== "GET" && req.method !== "HEAD")
     return json({ error: "Method not allowed." }, 405, { Allow: "GET, HEAD" })
   const { origin, pathname } = new URL(req.url)
-  if (pathname === DESCRIPTION_PATH) return json(description(env, origin), 200, PUBLIC)
+  if (pathname === DESCRIPTION_PATH) return json(await description(env, origin), 200, PUBLIC)
   // The status reads the database, so it is rate-limited per IP like the feed.
   if (!(await underRateLimit(env.FEED_LIMITER, `status:${clientIp(req)}`)))
     return json({ error: "Too many requests." }, 429)
@@ -45,7 +47,8 @@ export async function handleProgramInfo(req: Request, env: Env): Promise<Respons
     : json(result, 503, { "Cache-Control": "no-store", "Access-Control-Allow-Origin": "*" })
 }
 
-function description(env: Env, origin: string) {
+async function description(env: Env, origin: string) {
+  const totals = await publicTotals(env)
   return {
     spec: SPEC_VERSION,
     software: { version: SOFTWARE_VERSION },
@@ -63,6 +66,7 @@ function description(env: Env, origin: string) {
       sale: p.sale,
       terms: { rate_bps: p.terms.rateBps, months: p.terms.months, hold_days: p.terms.holdDays },
     })),
+    ...(totals && { totals }),
   }
 }
 

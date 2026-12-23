@@ -1,6 +1,7 @@
 /** Server-rendered pages: escaping, money, and the shared layout. */
 
-import { programName } from "./config"
+import { program, programName } from "./config"
+import { lookColors } from "./look"
 import { currencyDigits, toUnits } from "./money"
 
 export const esc = (v: unknown) => String(v ?? "").replace(/[&<>"']/g, (c) => `&#${c.charCodeAt(0)};`)
@@ -37,13 +38,13 @@ export const percent = (bps: number) => `${percentNumber(bps)}%`
 export const day = (iso: string | null) => (iso ? iso.slice(0, 10) : "")
 
 const STYLE = `
-:root { color-scheme: dark; --bg:#0d0d0f; --card:#161619; --border:#2a2a2f; --text:#e8e8ec; --muted:#888899; --accent:#f97316; --bad:#ef4444; }
 * { box-sizing: border-box; }
 body { margin:0; background:var(--bg); color:var(--text); font:15px/1.5 -apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,sans-serif; }
 header { border-bottom:1px solid var(--border); }
 nav, main { max-width:1100px; margin:0 auto; padding:0 16px; }
 nav { display:flex; gap:20px; align-items:center; height:56px; overflow-x:auto; }
 nav strong { color:var(--accent); margin-right:auto; white-space:nowrap; }
+nav img { height:28px; width:auto; margin-right:-8px; }
 nav a { color:var(--muted); text-decoration:none; white-space:nowrap; }
 nav a:hover { color:var(--text); }
 main { padding-top:24px; padding-bottom:48px; }
@@ -62,7 +63,7 @@ td.num, th.num { text-align:right; font-variant-numeric:tabular-nums; }
 form.inline { display:inline-flex; gap:6px; flex-wrap:wrap; align-items:center; margin:0; }
 form.stack { display:grid; gap:8px; max-width:420px; background:var(--card); border:1px solid var(--border); padding:16px; border-radius:8px; }
 input, textarea, select { background:var(--bg); color:var(--text); border:1px solid var(--border); border-radius:6px; padding:6px 8px; font:inherit; }
-button { background:var(--accent); color:#111; border:0; border-radius:6px; padding:6px 12px; font:inherit; font-weight:600; cursor:pointer; }
+button { background:var(--accent); color:var(--on-accent); border:0; border-radius:6px; padding:6px 12px; font:inherit; font-weight:600; cursor:pointer; }
 button.secondary { background:transparent; color:var(--muted); border:1px solid var(--border); }
 .state-reversed { color:var(--bad); }
 .state-payable { color:var(--accent); }
@@ -82,10 +83,12 @@ export function page(
   body: string,
   opts: { nav: [string, string][]; brand: string; script?: string; status?: number; index?: boolean },
 ): Response {
+  const look = program().look
+  const logo = look?.logo && new URL(look.logo)
   const html = `<!doctype html>
 <html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
-${opts.index ? "" : `<meta name="robots" content="noindex">`}<title>${esc(title)}</title><style>${STYLE}</style></head>
-<body><header><nav><strong>${esc(opts.brand)}</strong>${opts.nav.map(([href, label]) => `<a href="${esc(href)}">${esc(label)}</a>`).join("")}</nav></header>
+${opts.index ? "" : `<meta name="robots" content="noindex">`}<title>${esc(title)}</title><style>${lookColors(look)}${STYLE}${look?.css ?? ""}</style></head>
+<body><header><nav>${logo ? `<img src="${esc(logo.href)}" alt="">` : ""}<strong>${esc(opts.brand)}</strong>${opts.nav.map(([href, label]) => `<a href="${esc(href)}">${esc(label)}</a>`).join("")}</nav></header>
 <main>${body}</main>${opts.script ? `<script src="${esc(opts.script)}" defer></script>` : ""}</body></html>`
   return new Response(html, {
     status: opts.status ?? 200,
@@ -93,7 +96,7 @@ ${opts.index ? "" : `<meta name="robots" content="noindex">`}<title>${esc(title)
       "Content-Type": "text/html; charset=utf-8",
       "Cache-Control": "no-store",
       "X-Frame-Options": "DENY",
-      "Content-Security-Policy": `default-src 'none'; style-src 'unsafe-inline';${opts.script ? " script-src 'self';" : ""} form-action 'self'; frame-ancestors 'none'; base-uri 'none'`,
+      "Content-Security-Policy": `default-src 'none'; style-src 'unsafe-inline';${opts.script ? " script-src 'self';" : ""}${logo ? ` img-src ${logo.origin};` : ""} form-action 'self'; frame-ancestors 'none'; base-uri 'none'`,
       // Not "no-referrer": that makes browsers send `Origin: null` on form
       // POSTs, and the same-origin check would refuse every one.
       "Referrer-Policy": "same-origin",

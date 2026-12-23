@@ -4,6 +4,8 @@
  * commission keeps the rate it was recorded with.
  */
 
+import { COLOR_NAMES, HEX_COLOR, isSvg } from "./look"
+
 export interface ProductConfig {
   /** The name partners and admins see, like "Example Notes". */
   name: string
@@ -39,6 +41,43 @@ export interface ProductConfig {
   unlisted?: boolean
 }
 
+/** Colors as "#rrggbb". Any you leave out keep the scheme's own. */
+export interface LookColors {
+  background?: string
+  /** Behind table headings, boxes and forms. */
+  card?: string
+  border?: string
+  text?: string
+  /** Notes, column headings and menu links. */
+  muted?: string
+  /** Links, buttons and the program's name. It is also used as text, so it must read well on the background. */
+  accent?: string
+  /** The text on a button. Default: near-black or white, whichever reads better on the accent. */
+  onAccent?: string
+  /** Error messages and reversed commissions. */
+  error?: string
+}
+
+export interface LookConfig {
+  /** The colors to start from: "dark" or "light". Default: "dark". */
+  scheme?: "dark" | "light"
+  colors?: LookColors
+  /** The https address of an image shown beside the program's name, 28 pixels high. */
+  logo?: string
+  /**
+   * The https address of a PNG or JPEG for the top of emails, shown 40 pixels high. Many mail apps can't show an SVG.
+   * Default: the logo, or the company's name if that is an SVG or not set.
+   */
+  emailLogo?: string
+  /** The last line of the payout email. Default: "Thank you for recommending us." */
+  payoutSignOff?: string
+  /**
+   * CSS added after the pages' own, for anything the colors don't cover. It can use fonts already on the
+   * visitor's device, but can't load any files. Page markup can change in a release, so check it after upgrading.
+   */
+  css?: string
+}
+
 export interface ProgramConfig {
   /** The company running the program, like "Example Co". */
   company: string
@@ -51,6 +90,19 @@ export interface ProgramConfig {
   programPath?: string
   /** Days a visitor stays credited after following a partner link. Match your product sites' cookie. Default: 60. */
   cookieDays?: number
+  /**
+   * The smallest balance you pay out, in whole units of its currency: 50 is $50, or ¥50. Smaller ones roll over.
+   * Default: 25.
+   */
+  minimumPayout?: number
+  /**
+   * Shows the public how many partners you have paid and about how much in all, on the built-in program page and
+   * in the program description. So that no one partner's payout can be worked out, amounts are rounded down, and
+   * payouts are added a whole month or more at a time, once they went to at least 5 partners. Default: false.
+   */
+  showTotals?: boolean
+  /** Colors, logo and CSS for the portal, the admin and the built-in program page. Emails take the logo and accent. */
+  look?: LookConfig
   /** Products by id, in portal order. An id is a lower case letter, then up to 31 lower case letters, digits or _. */
   products: Record<string, ProductConfig>
 }
@@ -64,17 +116,18 @@ const PROGRAM_PATH = /^\/(?:(?!\.{1,2}(?:\/|$))[A-Za-z0-9._~-]+(?:\/(?!\.{1,2}(?
 /** A product id appears in the webhook path, in every table's product column and, upper-cased, in its secrets' names. */
 export const PRODUCT_ID = /^[a-z][a-z0-9_]{0,31}$/
 
+function httpsUrl(value: unknown): boolean {
+  try {
+    return typeof value === "string" && new URL(value).protocol === "https:"
+  } catch {
+    return false
+  }
+}
+
 /** Returns the config, or throws an Error that names the field that is wrong. */
 export function checkProgram(config: ProgramConfig): ProgramConfig {
   const fail = (what: string): never => {
     throw new Error(`program.config: ${what}`)
-  }
-  const httpsUrl = (value: unknown) => {
-    try {
-      return typeof value === "string" && new URL(value).protocol === "https:"
-    } catch {
-      return false
-    }
   }
   const wholeFrom = (value: unknown, min: number) => Number.isInteger(value) && (value as number) >= min
 
@@ -88,6 +141,11 @@ export function checkProgram(config: ProgramConfig): ProgramConfig {
     fail('programPath must be a path like "/partners" or "/", using only letters, digits, - . _ ~')
   if (config.cookieDays !== undefined && !wholeFrom(config.cookieDays, 1))
     fail("cookieDays must be a whole number of days, 1 or more")
+  if (config.minimumPayout !== undefined && !wholeFrom(config.minimumPayout, 1))
+    fail("minimumPayout must be a whole number, 1 or more")
+  if (config.showTotals !== undefined && typeof config.showTotals !== "boolean")
+    fail("showTotals must be true or false")
+  if (config.look !== undefined) checkLook(config.look, fail)
 
   const ids = Object.keys(config.products ?? {})
   if (ids.length === 0) fail("at least one product is required")
@@ -128,6 +186,37 @@ export function checkProgram(config: ProgramConfig): ProgramConfig {
   // The welcome email and the links page need something to promote.
   if (ids.every((id) => config.products[id]!.unlisted)) fail("at least one product must not be unlisted")
   return config
+}
+
+function checkLook(look: LookConfig, fail: (what: string) => never) {
+  const isObject = (v: unknown) => typeof v === "object" && v !== null && !Array.isArray(v)
+  if (!isObject(look)) fail("look must be an object")
+  // A misspelled name would otherwise be ignored, and the page would just not change.
+  for (const key of Object.keys(look))
+    if (!["scheme", "colors", "logo", "emailLogo", "payoutSignOff", "css"].includes(key))
+      fail(`look.${key} is not a setting`)
+  if (look.scheme !== undefined && look.scheme !== "dark" && look.scheme !== "light")
+    fail('look.scheme must be "dark" or "light"')
+  if (look.colors !== undefined) {
+    if (!isObject(look.colors)) fail("look.colors must be an object")
+    for (const [name, value] of Object.entries(look.colors)) {
+      if (!COLOR_NAMES.includes(name as keyof LookColors))
+        fail(`look.colors.${name} is not a color: use ${COLOR_NAMES.join(", ")}`)
+      if (value !== undefined && (typeof value !== "string" || !HEX_COLOR.test(value)))
+        fail(`look.colors.${name} must be a color like "#1a5c3d"`)
+    }
+  }
+  if (look.logo !== undefined && !httpsUrl(look.logo)) fail("look.logo must be an https URL")
+  if (look.emailLogo !== undefined && (!httpsUrl(look.emailLogo) || isSvg(look.emailLogo)))
+    fail("look.emailLogo must be an https URL of a PNG or JPEG, not an SVG")
+  if (
+    look.payoutSignOff !== undefined &&
+    (typeof look.payoutSignOff !== "string" || !look.payoutSignOff.trim() || CONTROL.test(look.payoutSignOff))
+  )
+    fail("look.payoutSignOff must be one line of text, or omitted")
+  // "</style" would end the page's style element early.
+  if (look.css !== undefined && (typeof look.css !== "string" || /<\/style/i.test(look.css)))
+    fail("look.css must be CSS text, without a </style> tag")
 }
 
 let configured: ProgramConfig | undefined

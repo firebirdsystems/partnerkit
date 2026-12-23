@@ -18,7 +18,7 @@ afterEach(() => vi.restoreAllMocks())
 const msg: Message = {
   to: "a@example.com",
   subject: "Hello <you>",
-  paragraphs: ["Hi & bye,\nline two", "https://x.example/p?a=1&b=2"],
+  paragraphs: ["Hi & bye,\nline two", { url: "https://x.example/p?a=1&b=2", label: "Go" }],
 }
 
 describe("sendEmail", () => {
@@ -48,7 +48,7 @@ describe("sendEmail", () => {
     expect(email.sent[0]!.html).toContain("<p>a<br>b<br>c</p>")
   })
 
-  it("links only a paragraph that is exactly one https URL", async () => {
+  it("links only a Link, never a URL in text", async () => {
     const email = fakeEmail()
     await sendEmail(
       { EMAIL: email, EMAIL_FROM: "f@example.com" },
@@ -58,15 +58,15 @@ describe("sendEmail", () => {
         paragraphs: [
           "see https://a.example/x",
           "https://a.example/x and more",
-          "http://a.example/x",
-          "https://a.example/<x>",
+          "https://a.example/x",
+          { url: "https://a.example/<x>", label: "Go" },
         ],
       },
     )
     const html = email.sent[0]!.html!
     expect(html).toContain("<p>see https://a.example/x</p>")
     expect(html).toContain("<p>https://a.example/x and more</p>")
-    expect(html).toContain("<p>http://a.example/x</p>")
+    expect(html).toContain("<p>https://a.example/x</p>")
     expect(html).toContain(`<p><a href="https://a.example/&#60;x&#62;">https://a.example/&#60;x&#62;</a></p>`)
     expect(html.match(/<a /g)).toHaveLength(1)
   })
@@ -115,7 +115,7 @@ describe("messages", () => {
     expect(m.to).toBe("s@example.com")
     expect(m.subject).toBe("Your sign-in link for Example Works Partners")
     expect(m.paragraphs[0]).toBe("Hi Sarah,")
-    expect(m.paragraphs).toContain("https://p.example/portal/login/abc")
+    expect(m.paragraphs).toContainEqual({ url: "https://p.example/portal/login/abc", label: "Sign in" })
     expect(m.paragraphs.join(" ")).toContain("15 minutes")
     expect(m.replyTo).toBeUndefined()
   })
@@ -126,7 +126,7 @@ describe("messages", () => {
     expect(m.subject).toBe("You're in: the Example Works partner program")
     expect(m.paragraphs[0]).toBe("Hi Sarah,")
     expect(m.paragraphs[1]).toContain("Your partner code is SARAH-1,")
-    expect(m.paragraphs).toContain("https://p.example/l")
+    expect(m.paragraphs).toContainEqual({ url: "https://p.example/l", label: "Open your portal" })
     expect(m.paragraphs.join(" ")).toContain("7 days")
     expect(m.replyTo).toBe("admin@example.com")
     expect(welcomeEmail("s@example.com", "S", "c0de", "l").replyTo).toBeUndefined()
@@ -173,7 +173,7 @@ describe("messages", () => {
     expect(m.to).toBe("new@example.com")
     expect(m.subject).toBe("Confirm your new sign-in email")
     expect(m.paragraphs[0]).toBe("Hi Sarah,")
-    expect(m.paragraphs).toContain("https://p.example/l")
+    expect(m.paragraphs).toContainEqual({ url: "https://p.example/l", label: "Confirm this address" })
     expect(m.paragraphs.join(" ")).toContain("24 hours")
   })
 
@@ -204,7 +204,7 @@ describe("messages", () => {
     expect(m.paragraphs).toEqual([
       "Sam <sam@example.com> applied to the partner program.",
       "I write.",
-      "https://p.example/admin",
+      { url: "https://p.example/admin", label: "Open the admin" },
     ])
     expect(m.replyTo).toBe("sam@example.com")
   })
@@ -219,7 +219,7 @@ describe("messages", () => {
       "Sam <sam@example.com> applied to the partner program.",
       "Code asked for: SAM-POD",
       "I write.",
-      "https://p.example/admin",
+      { url: "https://p.example/admin", label: "Open the admin" },
     ])
   })
 
@@ -282,7 +282,7 @@ describe("messages", () => {
       "Sam <sam@example.com> applied again. That email is already on file (status: active), so nothing was stored; the applicant saw the usual thank-you.",
     )
     expect(m.paragraphs[1]).toBe("(No notes.)")
-    expect(m.paragraphs[2]).toBe("https://p.example/admin/partners/3")
+    expect(m.paragraphs[2]).toEqual({ url: "https://p.example/admin/partners/3", label: "Open the admin" })
     expect(m.replyTo).toBe("sam@example.com")
   })
 })

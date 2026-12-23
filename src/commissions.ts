@@ -3,7 +3,7 @@
  * the daily sweep, and payouts.
  */
 
-import { productConfig, productIds } from "./config"
+import { productConfig, productIds, program } from "./config"
 import { isUniqueViolation, type D1Database, type D1PreparedStatement, type D1Result } from "./d1"
 import type { Env, Product } from "./env"
 import { currencyDigits } from "./money"
@@ -54,14 +54,15 @@ interface CodeOwner {
   paypal_email: string | null
 }
 
-/** Smaller balances roll over to the next month. */
-const MINIMUM_PAYOUT_UNITS = 25
+/** Used when the config sets no minimumPayout. */
+const DEFAULT_MINIMUM_PAYOUT = 25
 
 /**
- * Scaled by the currency's decimal places so it isn't ¥25 or 2.5 dinars.
- * Payouts are in USD today; another currency needs its own minimum decided.
+ * In the currency's smallest unit; smaller balances roll over to the next month.
+ * One number of whole units serves every currency, whatever each is worth.
  */
-export const minimumPayout = (currency: string) => MINIMUM_PAYOUT_UNITS * 10 ** currencyDigits(currency)
+export const minimumPayout = (currency: string) =>
+  (program().minimumPayout ?? DEFAULT_MINIMUM_PAYOUT) * 10 ** currencyDigits(currency)
 
 /**
  * A payment counts only if it falls at least this long before the window's

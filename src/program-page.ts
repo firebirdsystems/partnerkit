@@ -11,8 +11,9 @@ import { cookieDays, joinNames, offeredProducts, program, programPath, thanksPat
 import { CODE_HELP } from "./codes"
 import { siteOrigin, type Env } from "./env"
 import { json } from "./http"
-import { esc, page } from "./html"
+import { esc, money, page } from "./html"
 import { commonTerms, termsText } from "./portal"
+import { publicTotals, type Totals } from "./totals"
 
 /** Which of the two pages a request is for, if either. */
 function matchProgramPage(req: Request, env: Env): "page" | "thanks" | null {
@@ -43,7 +44,15 @@ export function warnIfPageShadowed(req: Request, env: Env): void {
 /** For tests. */
 export const resetPageWarning = () => void (warned = false)
 
-export function handleProgramPage(req: Request, env: Env): Response {
+/** "As of June 1, 2026, we've paid 8 partners at least $12,000 in all." */
+function totalsText(t: Totals): string {
+  const date = new Date(t.as_of).toLocaleString("en-US", { dateStyle: "long", timeZone: "UTC" })
+  // Amounts are whole units, so drop the decimals.
+  const amounts = t.paid_out.map((p) => money(p.at_least, p.currency).replace(/\.0+(?=$| )/, ""))
+  return `As of ${date}, we've paid ${t.partners_paid} partners at least ${joinNames(amounts)} in all.`
+}
+
+export async function handleProgramPage(req: Request, env: Env): Promise<Response> {
   if (req.method !== "GET" && req.method !== "HEAD")
     return json({ error: "Method not allowed." }, 405, { Allow: "GET, HEAD" })
   const { origin } = new URL(req.url)
@@ -58,6 +67,7 @@ export function handleProgramPage(req: Request, env: Env): Response {
     )
   }
 
+  const totals = await publicTotals(env)
   const products = offeredProducts()
   const names = products.map(([, p]) => p.name)
   const cards = products.map(
@@ -69,7 +79,7 @@ export function handleProgramPage(req: Request, env: Env): Response {
     `Partner program · ${company}`,
     `<h1>${esc(company)} partner program</h1>
 <p>Recommend ${esc(joinNames(names))} to your audience and earn a share of every sale you send.</p>
-<div class="cards">${cards.join("")}</div>
+${totals ? `<p>${totalsText(totals)}</p>\n` : ""}<div class="cards">${cards.join("")}</div>
 <h2>How it works</h2>
 <ul>
 <li>You get one code, say <code>SARAH</code>. Add <code>?ref=sarah</code> to any page on ${sites}. A reader who arrives through your link is credited to you for ${cookieDays()} days.</li>
