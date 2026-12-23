@@ -23,7 +23,11 @@ email service".
    `.dev.vars` later are never committed. Then `npm install` and
    `npx wrangler login`.
 2. **Describe your program** in `program.config.ts`. Product ids are
-   permanent, so choose them before the first sale.
+   permanent, so choose them before the first sale. Your editor checks the
+   config against `ProgramConfig`. To typecheck the project yourself, add
+   `typescript`, run `npx wrangler types`, and include the
+   `worker-configuration.d.ts` it writes in your `tsconfig.json`. The package
+   needs the Workers types in it.
 3. **Create the database.** `npx wrangler d1 create partner-program`, and
    paste the id it prints into `wrangler.jsonc`. Set your hostname under
    `routes` there too.
@@ -43,10 +47,10 @@ email service".
    `npx wrangler secret put STRIPE_WEBHOOK_SECRET_<ID>` with its signing
    secret.
 
-   | Kind of sale   | Events to send                                                                               | Also needed                                            |
-   | -------------- | -------------------------------------------------------------------------------------------- | ------------------------------------------------------ |
-   | `subscription` | `invoice.paid` and the seven below                                                           | `STRIPE_KEY_<ID>`: a restricted key with Invoices read |
-   | `one_time`     | `checkout.session.completed`, `checkout.session.async_payment_succeeded` and the seven below | nothing                                                |
+   | Kind of sale   | Events to send                                                                               | Also needed                                                             |
+   | -------------- | -------------------------------------------------------------------------------------------- | ----------------------------------------------------------------------- |
+   | `subscription` | `invoice.paid` and the seven below                                                           | `STRIPE_KEY_<ID>`: a restricted key with Invoices read and Charges read |
+   | `one_time`     | `checkout.session.completed`, `checkout.session.async_payment_succeeded` and the seven below | nothing                                                                 |
 
    The seven, for refunds and disputes: `charge.refunded`,
    `refund.updated`, `refund.failed`, `charge.refund.updated`,
@@ -54,7 +58,7 @@ email service".
    `charge.dispute.closed`. Without the `refund.` ones, a partner can lose
    the commission on a sale whose refund failed.
 
-   Give a `subscription` product's key Charges read as well. When a customer
+   A `subscription` product's key needs Charges read for disputes. When a customer
    disputes part of a payment, the event doesn't say what the whole payment
    was, and one payment can pay several invoices, so the service reads it from
    Stripe. Without that permission, it can take back too much commission. It logs a

@@ -22,7 +22,7 @@
   },
   // Secrets are not stored here. Set each with `npx wrangler secret put <NAME>`:
   //   STRIPE_WEBHOOK_SECRET_<ID>   per product: its endpoint's signing secret (whsec_...)
-  //   STRIPE_KEY_<ID>              per subscription product: a restricted key, Invoices read
+  //   STRIPE_KEY_<ID>              per subscription product: a restricted key, Invoices read and Charges read
   //                                (also needed by a product with a stripeAccount; see the README)
   //   ACCESS_AUD                   the Access application's AUD tag
   "vars": {
