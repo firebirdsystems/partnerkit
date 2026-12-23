@@ -1,0 +1,146 @@
+/**
+ * The partner feed, for scripts and aggregators. See spec/README.md.
+ *
+ *   GET /feed/v1/summary       Per product: terms, lifetime and this month, balances
+ *   GET /feed/v1/commissions   Referral rows, newest first. ?limit= (1–500, default 100),
+ *                              ?cursor= (the previous page's next_cursor), ?since= (the
+ *                              next_since from the previous pull's first page)
+ *   DELETE /feed/v1/token      Revokes the token the request carries
+ *
+ * Authorization: Bearer <token>, created on the portal's Account page. The
+ * feed carries what the portal shows: no customer or Stripe ids. Amounts are
+ * in the currency's smallest unit. A change to any field would be /feed/v2/.
+ */
+
+import { productName } from "./config"
+import type { Env, ExecutionContext } from "./env"
+import { underRateLimit, runAfterResponse, clientIp, json } from "./http"
+import { MINUTE_MS, now } from "./time"
+import { TOKEN_PATTERN, base64url, base64urlBytes, sha256Hex } from "./tokens"
+import { monthStart, productSummaries, referralsFor, type Referral } from "./partner-data"
+
+/** How far next_since reaches back from generated_at: longer than any write takes to commit. */
+const SINCE_MARGIN_MS = 5 * MINUTE_MS
+
+const BEARER = new RegExp(`^Bearer (${TOKEN_PATTERN})$`)
+
+const unauthorized = () =>
+  json({ error: "A valid feed token is required: Authorization: Bearer <token>." }, 401, {
+    "WWW-Authenticate": 'Bearer realm="feed"',
+  })
+
+export async function handleFeed(req: Request, env: Env, ctx: ExecutionContext): Promise<Response> {
+  if (!env.DB) return json({ error: "Not configured." }, 503)
+  const url = new URL(req.url)
+  const revoking = req.method === "DELETE" && url.pathname === "/feed/v1/token"
+  if (req.method !== "GET" && !revoking) return json({ error: "Method not allowed." }, 405)
+  const tooMany = () => json({ error: "Too many requests." }, 429)
+  // Bad tokens are limited per IP and valid ones per token, so partners polled
+  // by one aggregator from one address don't share a budget.
+  const refuse = async () =>
+    (await underRateLimit(env.FEED_LIMITER, `ip:${clientIp(req)}`)) ? unauthorized() : tooMany()
+
+  const token = BEARER.exec(req.headers.get("Authorization") ?? "")?.[1]
+  if (!token) return refuse()
+  const hash = await sha256Hex(token)
+  const partner = await env.DB.prepare(
+    `SELECT t.partner_id, t.last_used_at FROM feed_tokens t JOIN partners p ON p.id = t.partner_id
+       WHERE t.token_hash = ? AND t.revoked_at IS NULL AND p.status = 'active'`,
+  )
+    .bind(hash)
+    .first<{ partner_id: number; last_used_at: string | null }>()
+  if (!partner) return refuse()
+  const headers = { "Cache-Control": "no-store" }
+  // Revoking comes before the token's rate limit, so someone exhausting a
+  // stolen token can't stop its holder from revoking it.
+  if (revoking) {
+    await env.DB.prepare("UPDATE feed_tokens SET revoked_at = ? WHERE token_hash = ? AND revoked_at IS NULL")
+      .bind(now(), hash)
+      .run()
+    return json({ revoked: true }, 200, headers)
+  }
+  if (!(await underRateLimit(env.FEED_LIMITER, `token:${hash}`))) return tooMany()
+  // The portal shows only the day a token was last used, so one write a day is enough.
+  if (partner.last_used_at?.slice(0, 10) !== now().slice(0, 10)) {
+    runAfterResponse(
+      ctx,
+      "[feed] last_used_at update",
+      env.DB.prepare("UPDATE feed_tokens SET last_used_at = ? WHERE token_hash = ?").bind(now(), hash).run(),
+    )
+  }
+
+  if (url.pathname === "/feed/v1/summary") return json(await summary(env, partner.partner_id), 200, headers)
+  if (url.pathname === "/feed/v1/commissions") {
+    const result = await commissions(env, partner.partner_id, url)
+    return "error" in result ? json(result, 400, headers) : json(result, 200, headers)
+  }
+  return json({ error: "Not found." }, 404)
+}
+
+async function summary(env: Env, partnerId: number) {
+  const month = monthStart()
+  const products = await productSummaries(env, partnerId, month)
+  return {
+    generated_at: now(),
+    month_start: month,
+    products: products.flatMap(({ terms: t, rows }) =>
+      rows.map((s) => ({
+        product: t.product,
+        name: productName(t.product),
+        terms: { rate_bps: t.rate_bps, months: t.months, hold_days: t.hold_days },
+        currency: s.currency,
+        lifetime: s.lifetime,
+        month: s.month,
+        held: s.held,
+        payable: s.payable,
+      })),
+    ),
+  }
+}
+
+function readCursor(value: string): { paid_at: string; id: string } | null {
+  try {
+    const [paid_at, id] = JSON.parse(new TextDecoder().decode(base64urlBytes(value))) as unknown[]
+    return typeof paid_at === "string" && typeof id === "string" ? { paid_at, id } : null
+  } catch {
+    return null
+  }
+}
+
+async function commissions(
+  env: Env,
+  partnerId: number,
+  url: URL,
+): Promise<
+  { error: string } | { generated_at: string; next_since: string; data: Referral[]; next_cursor: string | null }
+> {
+  const p = url.searchParams
+  const limit = p.has("limit") ? Number(p.get("limit")) : 100
+  if (!Number.isInteger(limit) || limit < 1 || limit > 500) return { error: "limit is a whole number from 1 to 500." }
+  const since = p.get("since")
+  if (since !== null && Number.isNaN(Date.parse(since))) return { error: "since is an ISO 8601 time." }
+  const cursor = p.get("cursor")
+  const after = cursor === null ? undefined : readCursor(cursor)
+  if (after === null) return { error: "cursor isn't one this feed gave out." }
+
+  // Take the time before the read. A writer stamps updated_at before its write
+  // commits, so a row stamped just before this can commit after the read.
+  // next_since reaches back far enough for the next pull to pick it up.
+  const at = Date.now()
+  const generatedAt = new Date(at).toISOString()
+  const nextSince = new Date(at - SINCE_MARGIN_MS).toISOString()
+  // Fetch one extra row to know whether there is a next page.
+  const rows = await referralsFor(env, partnerId, {
+    since: since === null ? undefined : new Date(since).toISOString(),
+    after,
+    limit: limit + 1,
+  })
+  const page = rows.slice(0, limit)
+  const last = page[page.length - 1]
+  return {
+    generated_at: generatedAt,
+    next_since: nextSince,
+    data: page,
+    next_cursor: rows.length > limit && last ? base64url(JSON.stringify([last.paid_at, last.id])) : null,
+  }
+}

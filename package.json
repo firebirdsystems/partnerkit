@@ -1,0 +1,62 @@
+{
+  "name": "partnerkit",
+  "version": "0.1.0",
+  "description": "A partner (affiliate) program as one Cloudflare Worker on your own account: commissions from Stripe, a partner portal and an admin.",
+  "keywords": [
+    "affiliate",
+    "partner-program",
+    "referral",
+    "cloudflare-workers",
+    "stripe",
+    "d1"
+  ],
+  "homepage": "https://partnerkit.net",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/firebirdsystems/partnerkit.git"
+  },
+  "bugs": "https://github.com/firebirdsystems/partnerkit/issues",
+  "license": "MIT",
+  "type": "module",
+  "exports": {
+    ".": "./src/index.ts",
+    "./site": "./src/site.ts"
+  },
+  "files": [
+    "src",
+    "schema",
+    "spec",
+    "template",
+    "LICENSE",
+    "SECURITY.md",
+    "CHANGELOG.md"
+  ],
+  "scripts": {
+    "dev": "wrangler dev",
+    "test": "vitest run",
+    "test:integration": "vitest run --config vitest.integration.config.ts",
+    "test:all": "npm test && npm run test:integration && npm run check:migrations",
+    "test:live": "vitest run --config vitest.live.config.ts",
+    "check:migrations": "rm -rf .wrangler/migration-check && wrangler d1 migrations apply partner-program --local --persist-to .wrangler/migration-check",
+    "types:integration": "wrangler types tests/integration/worker-configuration.d.ts",
+    "typecheck": "tsc && npm run types:integration && tsc -p tests/integration",
+    "lint": "eslint .",
+    "format": "prettier --write .",
+    "format:check": "prettier --check .",
+    "test:mutation": "stryker run",
+    "prepublishOnly": "npm run lint && npm run format:check && npm run typecheck && npm run test:all"
+  },
+  "devDependencies": {
+    "@cloudflare/vitest-plugin": "1.4.6",
+    "@eslint/js": "^10.0.1",
+    "@stryker-mutator/core": "^10.1.1",
+    "@stryker-mutator/vitest-runner": "^10.1.1",
+    "@types/node": "^22.0.0",
+    "eslint": "^10.17.0",
+    "prettier": "^3.10.3",
+    "typescript": "^5.6.0",
+    "typescript-eslint": "^8.77.0",
+    "vitest": "^4.1.0",
+    "wrangler": "^4.110.0"
+  }
+}

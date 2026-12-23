@@ -1,0 +1,602 @@
+/**
+ * Stripe webhooks, one endpoint per product.
+ *
+ *   POST /webhooks/<product id>
+ *     subscription product   invoice.paid
+ *     one_time product       checkout.session.completed, checkout.session.async_payment_succeeded
+ *     both                   charge.refunded, refund.updated, refund.failed, charge.refund.updated,
+ *                            charge.dispute.*
+ *
+ * The signature is checked against the secret of the product in the path, so
+ * an event can't be credited to another product. Products that share a Stripe
+ * account each receive every sale; saleVerdict decides whose it is.
+ */
+
+import {
+  chargeAmountKnown,
+  disputeTakes,
+  recordRefundFailure,
+  recordSale,
+  unclearRefundTotals,
+  updateCharge,
+  type ChargeUpdate,
+  type Payment,
+  type Sale,
+} from "./commissions"
+import { isProduct, productConfig, secretName, type Product } from "./config"
+import { normalizeCode } from "./codes"
+import type { Env } from "./env"
+import { json, readCapped } from "./http"
+import { now } from "./time"
+import { webhookHeard } from "./program-info"
+
+interface StripeEvent {
+  id: string
+  type: string
+  /** Unix seconds. */
+  created: number
+  livemode: boolean
+  data: { object: Record<string, unknown> }
+}
+
+const SIGNATURE_TOLERANCE_SECONDS = 300
+const MAX_WEBHOOK_BYTES = 512 * 1024
+const STRIPE_TIMEOUT_MS = 10_000
+
+const hmacKey = (secret: string, use: "sign" | "verify") =>
+  crypto.subtle.importKey("raw", new TextEncoder().encode(secret), { name: "HMAC", hash: "SHA-256" }, false, [use])
+
+const signedContent = (payload: string, timestamp: number) => new TextEncoder().encode(`${timestamp}.${payload}`)
+
+function fromHex(hex: string): Uint8Array<ArrayBuffer> | null {
+  if (!/^(?:[0-9a-f]{2})+$/.test(hex)) return null
+  return Uint8Array.from(hex.match(/../g)!, (byte) => parseInt(byte, 16))
+}
+
+export async function signPayload(payload: string, secret: string, timestamp: number): Promise<string> {
+  const mac = await crypto.subtle.sign("HMAC", await hmacKey(secret, "sign"), signedContent(payload, timestamp))
+  return Array.from(new Uint8Array(mac), (b) => b.toString(16).padStart(2, "0")).join("")
+}
+
+/** Checks a Stripe-Signature header (t=<unix>,v1=<hex>[,v1=<hex>]) against the raw body. */
+export async function verifyStripeSignature(
+  payload: string,
+  header: string | null,
+  secret: string,
+  nowSeconds = Math.floor(Date.now() / 1000),
+): Promise<boolean> {
+  if (!header) return false
+  let timestamp = NaN
+  const signatures: string[] = []
+  for (const part of header.split(",")) {
+    const [k, v] = part.split("=", 2)
+    if (k === "t") timestamp = Number(v)
+    else if (k === "v1" && v) signatures.push(v)
+  }
+  if (!Number.isFinite(timestamp) || signatures.length === 0) return false
+  if (Math.abs(nowSeconds - timestamp) > SIGNATURE_TOLERANCE_SECONDS) return false
+  const key = await hmacKey(secret, "verify")
+  const content = signedContent(payload, timestamp)
+  for (const signature of signatures) {
+    const mac = fromHex(signature)
+    if (mac && (await crypto.subtle.verify("HMAC", key, mac, content))) return true
+  }
+  return false
+}
+
+const str = (v: unknown): string | null => (typeof v === "string" && v ? v : null)
+const num = (v: unknown): number | null => (typeof v === "number" && Number.isFinite(v) ? v : null)
+const obj = (v: unknown): Record<string, unknown> | null =>
+  v && typeof v === "object" && !Array.isArray(v) ? (v as Record<string, unknown>) : null
+/** Stripe sends a related object as either its id or the expanded object. */
+const idOf = (v: unknown): string | null => str(v) ?? str(obj(v)?.id)
+const unixToIso = (seconds: number) => new Date(seconds * 1000).toISOString()
+const capitalize = (s: string) => s.charAt(0).toUpperCase() + s.slice(1)
+
+export async function handleWebhook(req: Request, env: Env, product: Product): Promise<Response> {
+  const secret = env[secretName("STRIPE_WEBHOOK_SECRET", product)]
+  // A product removed from the config keeps its endpoint while its secret is
+  // set, so refunds and disputes on its past sales still arrive. New sales for
+  // it are ignored.
+  if (!secret && !isProduct(product)) return json({ error: "Not found." }, 404)
+  if (!env.DB || !secret) return json({ error: "Not configured." }, 503)
+
+  const payload = await readCapped(req, MAX_WEBHOOK_BYTES)
+  if (payload === null) {
+    console.error(`[stripe:${product}] rejected a webhook body over the size limit`)
+    return json({ error: "Payload too large." }, 413)
+  }
+  if (!(await verifyStripeSignature(payload, req.headers.get("Stripe-Signature"), secret))) {
+    return json({ error: "Invalid signature." }, 400)
+  }
+
+  let event: StripeEvent
+  try {
+    event = JSON.parse(payload) as StripeEvent
+  } catch {
+    return json({ error: "Invalid JSON." }, 400)
+  }
+  // For the public status: the endpoint and its secret work, whatever the event.
+  await webhookHeard(env, product)
+  // Acknowledge a test-mode event in production so Stripe stops retrying, but don't act on it.
+  if (!event.livemode && env.ALLOW_TEST_EVENTS !== "1") return json({ received: true, ignored: "test mode" })
+
+  const seen = await env.DB.prepare("SELECT 1 FROM events WHERE account = ? AND id = ?").bind(product, event.id).first()
+  if (seen) return json({ received: true, duplicate: true })
+
+  let outcome: string
+  try {
+    outcome = await dispatch(env, product, event)
+  } catch (err) {
+    // Stripe redelivers on a 5xx, with backoff, for up to three days.
+    console.error(`[stripe:${product}] ${event.type} ${event.id} failed:`, (err as Error).message)
+    return json({ error: "Not handled; will retry." }, 500)
+  }
+
+  // Ignored events aren't stored. If one was ignored because of a config
+  // mistake (a subscription product set as one_time), resending it from Stripe
+  // after the fix must reach the handler.
+  // The same goes for a sale that recorded nothing: once its code is added, its
+  // partner enabled or the terms changed, a resend must be able to record it.
+  if (NOT_STORED.has(outcome)) return json({ received: true, outcome })
+
+  // Every handler is idempotent, so a redelivery racing this insert is harmless.
+  await env.DB.prepare("INSERT INTO events (account, id, type, handled_at) VALUES (?, ?, ?, ?) ON CONFLICT DO NOTHING")
+    .bind(product, event.id, event.type, now())
+    .run()
+  return json({ received: true, outcome })
+}
+
+/** The sale belongs to another product on the same Stripe account, whose endpoint records it. */
+const OTHER_PRODUCT = "other product"
+
+/** A dispute was recorded, but how much of the charge it is for had to be guessed. */
+const AMOUNT_UNKNOWN = "charge amount unknown"
+
+/** Outcomes a resent event can improve on, so the event isn't marked as handled. All but AMOUNT_UNKNOWN wrote nothing. */
+const NOT_STORED = new Set([
+  "ignored",
+  OTHER_PRODUCT,
+  AMOUNT_UNKNOWN,
+  "no code",
+  "unknown_code",
+  "inactive_partner",
+  "outside_window",
+  "no_program",
+])
+
+const referralProduct = (metadata: unknown) => str(obj(metadata)?.referral_product)?.trim().toLowerCase() || null
+
+/** `problem` is null when another endpoint records the sale; otherwise it is logged. */
+type Verdict = { take: true } | { take: false; problem: string | null }
+
+/**
+ * Decides whether a sale belongs to this product. `named` is the product id
+ * from the sale's metadata.referral_product, or null.
+ *
+ * A product with a stripeAccount takes only sales that name it. A product
+ * without one takes every sale its endpoint receives, except one naming a
+ * same-kind product that has a stripeAccount: that config is half set up, and
+ * taking the sale would credit it to whichever endpoint received it first.
+ */
+function saleVerdict(env: Env, product: Product, named: string | null): Verdict {
+  const config = productConfig(product)
+  if (!config) return { take: false, problem: null }
+  if (named === product) return { take: true }
+  const other = named === null ? undefined : productConfig(named)
+  const sameKind = other?.sale === config.sale
+  if (config.stripeAccount === undefined) {
+    return sameKind && other.stripeAccount !== undefined
+      ? {
+          take: false,
+          problem: `is for product ${JSON.stringify(named)}, which has stripeAccount ${JSON.stringify(other.stripeAccount)}, but this product has no stripeAccount`,
+        }
+      : { take: true }
+  }
+  if (sameKind && other.stripeAccount === config.stripeAccount) {
+    // Silent only if that product's endpoint is set up to record it.
+    const theirSecret = secretName("STRIPE_WEBHOOK_SECRET", named!)
+    return {
+      take: false,
+      problem: env[theirSecret]
+        ? null
+        : `is for product ${JSON.stringify(named)}, whose endpoint has no ${theirSecret}`,
+    }
+  }
+  return {
+    take: false,
+    problem:
+      named === null
+        ? "has no metadata.referral_product"
+        : `is for product ${JSON.stringify(named.slice(0, 40))}, which is not a ${config.sale} product on Stripe account ${JSON.stringify(config.stripeAccount)}`,
+  }
+}
+
+/**
+ * Whether a sale is this product's. Logs a sale that no product would record.
+ *
+ * An event, even a resent one, carries the metadata from when it was created.
+ * So before giving up on a sale, the metadata is re-read from Stripe (`path`
+ * is the subscription or session) in case it was set or fixed since. A product
+ * without a stripeAccount does this only if it has a key.
+ */
+async function isOurSale(
+  env: Env,
+  product: Product,
+  metadata: unknown,
+  what: string,
+  path: string | null,
+): Promise<boolean> {
+  let verdict = saleVerdict(env, product, referralProduct(metadata))
+  if (verdict.take) return true
+  const mayAsk = productConfig(product)?.stripeAccount !== undefined || env[secretName("STRIPE_KEY", product)]
+  if (verdict.problem !== null && path && mayAsk) {
+    verdict = saleVerdict(env, product, referralProduct(await currentMetadata(env, product, path)))
+    if (verdict.take) return true
+  }
+  if (verdict.problem !== null) console.warn(`[stripe:${product}] ${what} was not recorded: it ${verdict.problem}`)
+  return false
+}
+
+/** Reads the current metadata of a subscription or Checkout Session from Stripe. */
+async function currentMetadata(env: Env, product: Product, path: string): Promise<unknown> {
+  const keyName = secretName("STRIPE_KEY", product)
+  const key = env[keyName]
+  if (!key) throw new Error(`${keyName} is not set, so ${path} can't be read to find the sale's product`)
+  const res = await fetch(`https://api.stripe.com/v1/${path}`, {
+    headers: { Authorization: `Bearer ${key}` },
+    signal: AbortSignal.timeout(STRIPE_TIMEOUT_MS),
+  })
+  if (!res.ok) throw new Error(`Stripe returned ${res.status} for ${path}`)
+  return ((await res.json()) as { metadata?: unknown }).metadata
+}
+
+/**
+ * Replaces the ledger's guesses at refund totals and disputed shares (see unclearRefundTotals)
+ * with what Stripe says. A webhook passes its charge and product, and an error
+ * Stripe may recover from is thrown so the event is redelivered. The daily run
+ * passes neither and takes the next batch of charges still unclear, which is
+ * how a key added or fixed later takes effect.
+ */
+export async function settleRefundTotals(env: Env, only?: { charge: string; product: Product }): Promise<void> {
+  for (const unclear of await unclearRefundTotals(env, only?.charge ?? null)) {
+    try {
+      await settleRefundTotal(env, only?.product ?? unclear.product, unclear.charge, unclear.at)
+    } catch (err) {
+      if (only) throw err
+      console.error(`[stripe:${unclear.product}] reading charge ${unclear.charge} failed:`, (err as Error).message)
+    }
+  }
+}
+
+async function settleRefundTotal(env: Env, product: Product, chargeId: string, tiedAt: number | null): Promise<void> {
+  const keyName = secretName("STRIPE_KEY", product)
+  const key = env[keyName]
+  const guess =
+    tiedAt === null
+      ? `the share of ${chargeId} that is disputed is a guess: the charge's amount isn't known`
+      : `the refund total of ${chargeId} is a guess: a refund and a failed refund share a second`
+  if (!key) {
+    return console.warn(`[stripe:${product}] ${guess}. Set ${keyName} (Charges read) to have it read from Stripe.`)
+  }
+  // Stripe's answer is dated when it was asked for, so a report that arrives
+  // meanwhile is newer and wins. To count as newer than the shared second
+  // itself, the question has to be asked after that second is over.
+  const msLeft = tiedAt === null ? 0 : (tiedAt + 1) * 1000 - Date.now()
+  if (msLeft > 0) await new Promise((done) => setTimeout(done, msLeft))
+  const read = await readCharge(key, chargeId)
+  // Asking again would get the same answer. The daily run asks again anyway, in case the key is fixed.
+  if ("refused" in read) {
+    return console.error(
+      `[stripe:${product}] ${guess}, and ${keyName} can't read the charge (Stripe returned ${read.refused})`,
+    )
+  }
+  await updateCharge(env, { id: chargeId, ...read })
+}
+
+/**
+ * Reads a charge's amount and refund total from Stripe, dated when they were asked for. `refused` is the
+ * status when the key can't read it. Throws on an error that a retry may get past.
+ */
+async function readCharge(
+  key: string,
+  chargeId: string,
+): Promise<{ refused: number } | Required<Pick<ChargeUpdate, "paymentIntent" | "refunded">>> {
+  const askedAt = Math.floor(Date.now() / 1000)
+  const res = await fetch(`https://api.stripe.com/v1/charges/${encodeURIComponent(chargeId)}`, {
+    headers: { Authorization: `Bearer ${key}` },
+    signal: AbortSignal.timeout(STRIPE_TIMEOUT_MS),
+  })
+  if (res.status === 429 || res.status >= 500) throw new Error(`Stripe returned ${res.status} for charge ${chargeId}`)
+  if (!res.ok) return { refused: res.status }
+  const charge = (await res.json()) as { amount?: unknown; amount_refunded?: unknown; payment_intent?: unknown }
+  const amount = num(charge.amount)
+  const refunded = num(charge.amount_refunded)
+  if (amount === null || refunded === null) throw new Error(`Stripe returned no refund total for charge ${chargeId}`)
+  return { paymentIntent: idOf(charge.payment_intent), refunded: { of: amount, amount: refunded, at: askedAt } }
+}
+
+/**
+ * Records a dispute. Its event gives the disputed amount but not the charge's, and a subscription payment can
+ * pay several invoices, so what this one was paid doesn't tell either: the charge is read from Stripe. If the
+ * key can't read it, the ledger goes by the sales it has on that payment, and the daily run asks again (see
+ * settleRefundTotals). A one-time sale's payment is all its own.
+ *
+ * Returns the outcome. One that rests on that guess isn't stored, so resending the event asks again too.
+ */
+async function recordDispute(
+  env: Env,
+  product: Product,
+  update: ChargeUpdate & { dispute: NonNullable<ChargeUpdate["dispute"]> },
+): Promise<string> {
+  const keyName = secretName("STRIPE_KEY", product)
+  const key = env[keyName]
+  let refunded: ChargeUpdate["refunded"]
+  let failure: unknown
+  let problem: string | undefined
+  if (
+    productConfig(product)?.sale !== "one_time" &&
+    disputeTakes(update.dispute.status) &&
+    !(await chargeAmountKnown(env, update.id))
+  ) {
+    try {
+      const read = key ? await readCharge(key, update.id) : null
+      if (!read) problem = `Set ${keyName}, with Charges read`
+      else if ("refused" in read)
+        problem = `${keyName} can't read it (Stripe returned ${read.refused}): give it Charges read`
+      else refunded = read.refunded
+    } catch (err) {
+      failure = err
+    }
+  }
+  await updateCharge(env, { ...update, refunded })
+  // The dispute is on record, so nothing disputed is paid out meanwhile. The redelivery asks again.
+  if (failure) throw failure
+  if (!problem) return "charge updated"
+  console.warn(
+    `[stripe:${product}] the amount of disputed charge ${update.id} isn't known, so its commission may be too low until it is. ${problem}.`,
+  )
+  return AMOUNT_UNKNOWN
+}
+
+async function dispatch(env: Env, product: Product, event: StripeEvent): Promise<string> {
+  const object = event.data.object
+  const sale = productConfig(product)?.sale
+  switch (event.type) {
+    case "invoice.paid":
+      return sale === "subscription" ? subscriptionInvoice(env, product, object, event) : "ignored"
+    case "checkout.session.completed":
+    case "checkout.session.async_payment_succeeded":
+      // A subscription's sale is recorded from its invoice; the session would count it twice.
+      return sale === "one_time" ? checkoutSession(env, product, object, event) : "ignored"
+    case "charge.refunded": {
+      const id = str(object.id)
+      const amount = num(object.amount)
+      const refunded = num(object.amount_refunded)
+      if (!id || amount === null || refunded === null) return "ignored"
+      await updateCharge(env, {
+        id,
+        paymentIntent: idOf(object.payment_intent),
+        refunded: { of: amount, amount: refunded, at: event.created },
+      })
+      await settleRefundTotals(env, { charge: id, product })
+      return "charge updated"
+    }
+    // Stripe sends charge.refund.updated (deprecated) only for some refunds, and
+    // refund.* for all. One failure can arrive as several of them, which is harmless.
+    case "refund.updated":
+    case "refund.failed":
+    case "charge.refund.updated": {
+      // Only a refund that didn't go through matters: the money stayed with us.
+      const status = str(object.status)
+      if (status !== "failed" && status !== "canceled") return "ignored"
+      const id = str(object.id)
+      const charge = idOf(object.charge)
+      const amount = num(object.amount)
+      const created = num(object.created)
+      if (!id || !charge || amount === null || created === null) return "ignored"
+      await recordRefundFailure(env, { id, chargeId: charge, amount, created, failedAt: event.created })
+      await settleRefundTotals(env, { charge, product })
+      return "charge updated"
+    }
+    case "charge.dispute.created":
+    case "charge.dispute.updated":
+    case "charge.dispute.closed": {
+      const id = str(object.id)
+      const charge = idOf(object.charge)
+      const status = str(object.status)
+      const amount = num(object.amount)
+      if (!id || !charge || !status || amount === null) return "ignored"
+      return recordDispute(env, product, {
+        id: charge,
+        paymentIntent: idOf(object.payment_intent),
+        dispute: { id, amount, status, at: event.created },
+      })
+    }
+    default:
+      return "ignored"
+  }
+}
+
+/**
+ * A subscription payment. The product's checkout puts the partner's code in
+ * the subscription's metadata (referral_code), and Stripe copies it onto every
+ * invoice: under parent.subscription_details since API version 2025-03-31,
+ * under subscription_details before.
+ */
+async function subscriptionInvoice(
+  env: Env,
+  product: Product,
+  invoice: Record<string, unknown>,
+  event: StripeEvent,
+): Promise<string> {
+  const id = str(invoice.id)
+  const paid = num(invoice.amount_paid)
+  if (!id || paid === null || paid <= 0) return "ignored"
+
+  // The line the payment is for gives the plan name and period. It isn't
+  // always the first: a mid-cycle plan change can put a proration credit for
+  // the old plan first, and a first invoice a one-off item such as a setup fee.
+  const lines = ((obj(invoice.lines)?.data as unknown[] | undefined) ?? []).map(obj)
+  const charged = lines.filter((l) => (num(l?.amount) ?? 0) > 0)
+  const line =
+    charged.find((l) => !isProration(l) && isSubscriptionLine(l)) ??
+    charged.find((l) => !isProration(l)) ??
+    charged[0] ??
+    lines[0] ??
+    null
+
+  const details = obj(obj(invoice.parent)?.subscription_details) ?? obj(invoice.subscription_details)
+  const code = normalizeCode(obj(details?.metadata)?.referral_code)
+  if (!code) return "no code"
+  const subscription = idOf(details?.subscription) ?? idOf(invoice.subscription)
+  if (
+    !(await isOurSale(
+      env,
+      product,
+      details?.metadata,
+      `invoice ${id}`,
+      subscription && `subscriptions/${encodeURIComponent(subscription)}`,
+    ))
+  )
+    return OTHER_PRODUCT
+
+  const excludingTax = num(invoice.total_excluding_tax)
+  if (excludingTax === null) throw new Error(`invoice ${id} has no total_excluding_tax`)
+  // Only the amount collected earns: customer credit balance can cover part
+  // of the total, and amount_paid excludes it. Tax is removed in the invoice's
+  // own proportion.
+  const total = num(invoice.total)
+  const basis = total !== null && total > paid ? Math.round((excludingTax * paid) / total) : excludingTax
+
+  const chargeId = idOf(invoice.charge)
+  const paymentIntent = idOf(invoice.payment_intent)
+  // An invoice paid out of band has no Stripe payment, so a lookup would fail
+  // on every redelivery. recordSale looks up only once it knows the sale earns,
+  // so unknown codes and late renewals don't cost a Stripe call or need a key.
+  const findPayments =
+    !chargeId && !paymentIntent && invoice.paid_out_of_band !== true
+      ? () => invoicePayments(env, product, id)
+      : undefined
+
+  const paidAtUnix = num(obj(invoice.status_transitions)?.paid_at) ?? event.created
+  const sale: Sale = {
+    id,
+    product,
+    code,
+    plan: planLabel(str(line?.description)) ?? "Subscription",
+    customerRef: idOf(invoice.customer),
+    chargeId,
+    paymentIntent,
+    findPayments,
+    chargedCents: paid,
+    basisCents: basis,
+    currency: (str(invoice.currency) ?? "usd").toLowerCase(),
+    paidAt: unixToIso(paidAtUnix),
+    windowAt: unixToIso(num(obj(line?.period)?.start) ?? paidAtUnix),
+    customerEmail: str(invoice.customer_email),
+  }
+  return recordSale(env, sale)
+}
+
+/** Not a one-off item. `type` before API version 2025-03-31, parent.type since. */
+const isSubscriptionLine = (line: Record<string, unknown> | null) =>
+  line?.type === "subscription" || obj(line?.parent)?.type === "subscription_item_details"
+
+/** `proration` before API version 2025-03-31, under parent.subscription_item_details since. */
+const isProration = (line: Record<string, unknown> | null) =>
+  line?.proration === true || obj(obj(line?.parent)?.subscription_item_details)?.proration === true
+
+/** "1 × Notes Team (at $9.00 / month)" becomes "Notes Team, monthly". The description never names the customer. */
+export function planLabel(description: string | null): string | null {
+  if (!description) return null
+  const m = /^\s*\d+\s*×\s*(.+?)\s*\(at [^/]+\/\s*(\w+)\)\s*$/.exec(description)
+  if (m) return `${m[1]}, ${m[2] === "year" ? "yearly" : m[2] === "month" ? "monthly" : `per ${m[2]}`}`
+  return description.slice(0, 80)
+}
+
+/** Asks Stripe which payment intents (or legacy charges) paid an invoice. Usually one. */
+async function invoicePayments(env: Env, product: Product, invoiceId: string): Promise<Payment[]> {
+  const keyName = secretName("STRIPE_KEY", product)
+  const key = env[keyName]
+  if (!key) throw new Error(`${keyName} is not set, so the invoice's payment can't be looked up`)
+  const payments: Payment[] = []
+  for (let after: string | null = null; ;) {
+    const res: Response = await fetch(
+      `https://api.stripe.com/v1/invoice_payments?invoice=${encodeURIComponent(invoiceId)}&status=paid&limit=100${after ? `&starting_after=${encodeURIComponent(after)}` : ""}`,
+      { headers: { Authorization: `Bearer ${key}` }, signal: AbortSignal.timeout(STRIPE_TIMEOUT_MS) },
+    )
+    if (!res.ok) throw new Error(`Stripe returned ${res.status} for the payments of ${invoiceId}`)
+    const { data = [], has_more } = (await res.json()) as {
+      data?: { id?: unknown; amount_paid?: unknown; payment?: { payment_intent?: unknown; charge?: unknown } }[]
+      has_more?: unknown
+    }
+    for (const { payment, amount_paid } of data) {
+      // A legacy charge or out-of-band payment has no payment intent. Throwing for
+      // that would fail every redelivery, and the sale would never be recorded.
+      if (payment)
+        payments.push({
+          paymentIntent: idOf(payment.payment_intent),
+          chargeId: idOf(payment.charge),
+          amount: num(amount_paid) ?? 0,
+        })
+    }
+    if (has_more !== true) break
+    after = str(data.at(-1)?.id)
+    if (!after) throw new Error(`Stripe's list of the payments of ${invoiceId} can't be followed to its next page`)
+  }
+  // Stripe may not have recorded the payment yet; throwing gets the event retried.
+  if (payments.length === 0) throw new Error(`no paid payment found for ${invoiceId}`)
+  return payments
+}
+
+/**
+ * A one-time sale. The partner's code arrives as metadata.referral_code, or as
+ * client_reference_id unless codeIn is "metadata" (the site uses that field
+ * itself). The basis is what the buyer paid less tax, after any promotion
+ * code, so no commission is paid on a discount.
+ */
+async function checkoutSession(
+  env: Env,
+  product: Product,
+  session: Record<string, unknown>,
+  event: StripeEvent,
+): Promise<string> {
+  if (session.payment_status !== "paid") return "ignored"
+  const paymentIntent = idOf(session.payment_intent)
+  const total = num(session.amount_total)
+  if (!paymentIntent || total === null || total <= 0) return "ignored"
+  const code =
+    normalizeCode(obj(session.metadata)?.referral_code) ??
+    (productConfig(product)?.codeIn === "metadata" ? null : normalizeCode(session.client_reference_id))
+  if (!code) return "no code"
+  const sessionId = str(session.id)
+  if (
+    !(await isOurSale(
+      env,
+      product,
+      session.metadata,
+      `checkout session ${sessionId ?? "(no id)"}`,
+      sessionId && `checkout/sessions/${encodeURIComponent(sessionId)}`,
+    ))
+  )
+    return OTHER_PRODUCT
+
+  const tax = num(obj(session.total_details)?.amount_tax) ?? 0
+  const sale: Sale = {
+    id: paymentIntent,
+    product,
+    code,
+    plan: capitalize(productConfig(product)?.item || "purchase"),
+    customerRef: idOf(session.customer),
+    chargeId: null,
+    paymentIntent,
+    chargedCents: total,
+    basisCents: total - tax,
+    currency: (str(session.currency) ?? "usd").toLowerCase(),
+    paidAt: unixToIso(event.created),
+    windowAt: unixToIso(event.created),
+    customerEmail: str(obj(session.customer_details)?.email) ?? str(session.customer_email),
+  }
+  return recordSale(env, sale)
+}

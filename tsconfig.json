@@ -1,0 +1,18 @@
+{
+  "compilerOptions": {
+    "target": "ES2022",
+    "module": "ES2022",
+    "moduleResolution": "Bundler",
+    "lib": ["ES2022", "DOM"],
+    "types": ["node"],
+    "strict": true,
+    "noEmit": true,
+    "skipLibCheck": true,
+    "resolveJsonModule": true,
+    // The starter template imports the package by name, as an install would.
+    "paths": { "partnerkit": ["./src/index.ts"], "partnerkit/site": ["./src/site.ts"] }
+  },
+  "include": ["src/**/*.ts", "tests/**/*.ts", "template/**/*.ts", "examples/**/*.ts", "program.config.ts", "worker.ts"],
+  // Typed against the Workers runtime instead: tests/integration/tsconfig.json.
+  "exclude": ["tests/integration"]
+}

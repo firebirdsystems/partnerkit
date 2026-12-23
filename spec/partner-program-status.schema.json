@@ -1,0 +1,61 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "Partner program status",
+  "type": "object",
+  "required": ["spec", "software", "generated_at", "database"],
+  "properties": {
+    "spec": {
+      "const": 1
+    },
+    "software": {
+      "type": "object",
+      "required": ["version"],
+      "properties": {
+        "version": {
+          "type": "string",
+          "pattern": "^\\d+\\.\\d+\\.\\d+"
+        }
+      }
+    },
+    "generated_at": {
+      "type": "string",
+      "pattern": "^\\d{4}-\\d{2}-\\d{2}T\\d{2}:\\d{2}:\\d{2}(\\.\\d+)?Z$"
+    },
+    "database": {
+      "enum": ["ok", "error", "not_configured"]
+    },
+    "windows": {
+      "type": "object",
+      "required": ["daily_run_days", "webhook_days"],
+      "properties": {
+        "daily_run_days": {
+          "type": "integer",
+          "minimum": 1
+        },
+        "webhook_days": {
+          "type": "integer",
+          "minimum": 1
+        }
+      }
+    },
+    "daily_run": {
+      "enum": ["ok", "late", "never"]
+    },
+    "webhooks": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": ["product", "state"],
+        "properties": {
+          "product": {
+            "type": "string",
+            "pattern": "^[a-z][a-z0-9_]{0,31}$"
+          },
+          "state": {
+            "enum": ["ok", "quiet", "never", "not_configured"]
+          }
+        }
+      }
+    }
+  }
+}

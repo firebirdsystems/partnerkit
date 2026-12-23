@@ -1,0 +1,15 @@
+{
+  "$schema": "./node_modules/@stryker-mutator/core/schema/stryker-schema.json",
+  "testRunner": "vitest",
+  "mutate": ["src/**/*.ts", "!src/**/*.d.ts"],
+  "reporters": ["html", "clear-text", "progress", "json"],
+  "coverageAnalysis": "perTest",
+  "concurrency": 4,
+  "tempDirName": ".stryker-tmp",
+  "ignorePatterns": ["/.stryker-tmp*", "/reports"],
+  "thresholds": {
+    "high": 95,
+    "low": 92,
+    "break": 90
+  }
+}

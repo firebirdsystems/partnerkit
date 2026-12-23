@@ -1,0 +1,5 @@
+# Rename this file to .gitignore (npm leaves a file of that name out of a package).
+node_modules/
+.wrangler/
+.dev.vars*
+!.dev.vars.example

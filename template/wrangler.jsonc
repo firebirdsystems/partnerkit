@@ -1,0 +1,80 @@
+{
+  "$schema": "node_modules/wrangler/config-schema.json",
+  "name": "partner-program",
+  "main": "worker.ts",
+  "compatibility_date": "2026-09-25",
+  // The Worker owns the whole hostname. No workers.dev or preview addresses,
+  // so admin is reached only through the hostname Cloudflare Access guards.
+  "routes": [
+    {
+      "pattern": "partners.example.com",
+      "custom_domain": true
+    }
+  ],
+  "workers_dev": false,
+  "preview_urls": false,
+  "observability": {
+    "enabled": true
+  },
+  // Daily: held commissions past their hold become payable.
+  "triggers": {
+    "crons": ["15 6 * * *"]
+  },
+  // Secrets are not stored here. Set each with `npx wrangler secret put <NAME>`:
+  //   STRIPE_WEBHOOK_SECRET_<ID>   per product: its endpoint's signing secret (whsec_...)
+  //   STRIPE_KEY_<ID>              per subscription product: a restricted key, Invoices read
+  //                                (also needed by a product with a stripeAccount; see the README)
+  //   ACCESS_AUD                   the Access application's AUD tag
+  "vars": {
+    "ACCESS_TEAM_DOMAIN": "your-team.cloudflareaccess.com",
+    // Sign-in links and notices come from here. The domain must be set up
+    // for Email Sending: npx wrangler email sending enable example.com
+    "EMAIL_FROM": "partners@example.com",
+    // New applications are announced here, and partner emails reply to it.
+    "ADMIN_EMAIL": "you@example.com"
+  },
+  // Email through Cloudflare. Remove it if worker.ts names another service.
+  "send_email": [
+    {
+      "name": "EMAIL"
+    }
+  ],
+  // Limits per IP, per email and per feed token. A namespace id is any
+  // whole number not used by another limiter on your account.
+  "ratelimits": [
+    {
+      "name": "LOGIN_LIMITER",
+      "namespace_id": "1201",
+      "simple": {
+        "limit": 5,
+        "period": 60
+      }
+    },
+    {
+      "name": "APPLY_LIMITER",
+      "namespace_id": "1202",
+      "simple": {
+        "limit": 3,
+        "period": 60
+      }
+    },
+    {
+      "name": "FEED_LIMITER",
+      "namespace_id": "1203",
+      "simple": {
+        "limit": 60,
+        "period": 60
+      }
+    }
+  ],
+  // The schema ships in the package, and `npm run deploy` applies what is
+  // new in it. Paste the id that `npx wrangler d1 create partner-program` prints.
+  "d1_databases": [
+    {
+      "binding": "DB",
+      "database_name": "partner-program",
+      "database_id": "PASTE-THE-ID-HERE",
+      "migrations_dir": "node_modules/partnerkit/schema"
+    }
+  ]
+}

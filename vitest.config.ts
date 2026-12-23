@@ -1,0 +1,18 @@
+import { fileURLToPath } from "node:url"
+import { defineConfig } from "vitest/config"
+
+export default defineConfig({
+  test: {
+    setupFiles: ["tests/setup.ts"],
+    // Stryker sandboxes hold stale copies of the tests. The integration suite
+    // runs in workerd (vitest.integration.config.ts), and the live checks
+    // only on request (vitest.live.config.ts).
+    exclude: ["**/node_modules/**", ".stryker-tmp*/**", "reports/**", "tests/integration/**", "tests/live/**"],
+  },
+  resolve: {
+    alias: {
+      // The Workers runtime module, which Node can't load.
+      "cloudflare:workers": fileURLToPath(new URL("./tests/helpers/cloudflare-workers.ts", import.meta.url)),
+    },
+  },
+})

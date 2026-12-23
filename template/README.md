@@ -1,0 +1,262 @@
+# Your partner program
+
+A Cloudflare Worker that runs a partner (affiliate) program on your own
+account. It listens for your Stripe sales, keeps the commission ledger, and
+gives partners a portal and you an admin. This folder holds the parts that
+are yours:
+
+| File                | What it is                                     |
+| ------------------- | ---------------------------------------------- |
+| `program.config.ts` | Your company, your products and what each pays |
+| `wrangler.jsonc`    | Your hostname, database and email addresses    |
+| `worker.ts`         | Four lines that hand the config to the package |
+
+You need a Cloudflare account with a domain on it, and a Stripe account.
+Sending email through Cloudflare takes the Workers Paid plan: on the Free
+plan, it sends only to addresses verified on your account, so partners would
+never get their sign-in links. To send through another service, see "Another
+email service".
+
+## Set up
+
+1. **Install.** Rename `gitignore` to `.gitignore`, so secrets you put in
+   `.dev.vars` later are never committed. Then `npm install` and
+   `npx wrangler login`.
+2. **Describe your program** in `program.config.ts`. Product ids are
+   permanent, so choose them before the first sale.
+3. **Create the database.** `npx wrangler d1 create partner-program`, and
+   paste the id it prints into `wrangler.jsonc`. Set your hostname under
+   `routes` there too.
+4. **Guard admin.** In Cloudflare Zero Trust, add a self-hosted Access
+   application for `<your hostname>/admin` that allows only you. Put your
+   team domain in `ACCESS_TEAM_DOMAIN`, and run
+   `npx wrangler secret put ACCESS_AUD` with the application's AUD tag.
+   Admin answers 503 until both are set, and 403 to anyone Access has not
+   let in.
+5. **Turn on email.** `npx wrangler email sending enable <your domain>`, then
+   set `EMAIL_FROM` and `ADMIN_EMAIL` in `wrangler.jsonc`. Partners sign in
+   by emailed link, so the portal needs this. It takes the Workers Paid plan
+   to email anyone but yourself. (Or see "Another email service" below.)
+6. **Deploy.** `npm run deploy` creates the tables and deploys the Worker.
+7. **Connect Stripe.** For each product, add a webhook endpoint at
+   `https://<your hostname>/webhooks/<product id>` and run
+   `npx wrangler secret put STRIPE_WEBHOOK_SECRET_<ID>` with its signing
+   secret.
+
+   | Kind of sale   | Events to send                                                                               | Also needed                                            |
+   | -------------- | -------------------------------------------------------------------------------------------- | ------------------------------------------------------ |
+   | `subscription` | `invoice.paid` and the seven below                                                           | `STRIPE_KEY_<ID>`: a restricted key with Invoices read |
+   | `one_time`     | `checkout.session.completed`, `checkout.session.async_payment_succeeded` and the seven below | nothing                                                |
+
+   The seven, for refunds and disputes: `charge.refunded`,
+   `refund.updated`, `refund.failed`, `charge.refund.updated`,
+   `charge.dispute.created`, `charge.dispute.updated`,
+   `charge.dispute.closed`. Without the `refund.` ones, a partner can lose
+   the commission on a sale whose refund failed.
+
+   Give a `subscription` product's key Charges read as well. When a customer
+   disputes part of a payment, the event doesn't say what the whole payment
+   was, and one payment can pay several invoices, so the service reads it from
+   Stripe. Without that permission, it can take back too much commission. It logs a
+   warning and asks again on each daily run, so a permission added later
+   still corrects it.
+
+   Charges read has a second use, for either kind. When a
+   refund and a failed refund on one charge share a second, the events don't
+   say which total is right, and the service reads it from Stripe. Without
+   the key it assumes the failed refund was counted and logs a warning, then
+   checks again on each daily run, so a key added later still corrects it.
+   Until Stripe has answered, what that sale earns stays held and is not in
+   the payable balance.
+
+8. **Carry the code to the checkout.** A partner's link is any page of your
+   product's site with `?ref=<code>`. The site has to remember the code and
+   put it on the sale, or nothing is credited. See "Your product's site"
+   below. If the program has no page on a site of your own, see "The program
+   page".
+9. **Try it.** Open `/admin`, add yourself as a partner, and sign in at
+   `/portal` with the emailed link. Then buy through your own link in
+   Stripe's test mode, with `ALLOW_TEST_EVENTS` set to `1` (as a var, on a
+   staging deploy or in `.dev.vars`): test events are ignored without it.
+   `/.well-known/partner-program-status.json` shows whether each product's
+   endpoint has heard from Stripe.
+
+## Your product's site
+
+The package has a helper for this, which runs on any server that uses the
+standard `Request` and `Response`:
+
+```ts
+import { captureKnownReferral, checkoutReferral, readReferral, withReferral } from "partnerkit/site"
+
+// On every page: remember the code from a partner's link (a 60-day cookie).
+// (For a response you keep and send again, pass response.clone().)
+// The lookup keeps another site's ?ref=producthunt from replacing a partner's code.
+const referral = await captureKnownReferral(request, (code) => env.PARTNERS.partner(code))
+return withReferral(response, referral)
+
+// When creating the Stripe Checkout Session: put the code on the sale.
+// Hand it the parameters you would send anyway; yours are kept.
+const session = await stripe.checkout.sessions.create(
+  checkoutReferral(
+    { sale: "subscription", code: readReferral(request) },
+    {
+      mode: "subscription",
+      line_items,
+      subscription_data: { trial_period_days: 30 },
+    },
+  ),
+)
+```
+
+- For a one-time product sold by Payment Link, use
+  `paymentLinkWithReferral(link, readReferral(request))`.
+- `withReferral` marks the response it adds a cookie to as private. If a
+  cache in front of your site answers `?ref=` links from a stored page
+  without reaching your server, no cookie is set: key that cache on the
+  query, or leave such requests uncached.
+- If the link lands on one host and the checkout is made on another
+  (`example.com` and `app.example.com`), pass `{ domain: "example.com" }` to
+  the capture function, or the cookie is not sent to the checkout.
+- For a one-time sale, `checkoutReferral` puts the code in the session's
+  `metadata.referral_code` and leaves `client_reference_id` alone. The
+  service reads the code from `metadata.referral_code` and, when that is
+  missing, from `client_reference_id`, which is the only place a Payment
+  Link's URL can put it. If your checkout sets `client_reference_id` to an
+  id of your own, give that product `codeIn: "metadata"` in the config, or
+  your id is read as a code on sales that have none. (Payment Links can't be
+  used for such a product.)
+- The helper ships as TypeScript. Wrangler, Vite, esbuild, Bun and Deno load
+  it as it is. Plain Node does not load TypeScript from `node_modules`, so
+  it needs a bundler.
+- The helper does not decide whether a visitor must be asked before the
+  cookie is set. That depends on where your visitors are, and the decision
+  is yours.
+- `env.PARTNERS` above is a binding from your site's Worker to this one.
+  `env.PARTNERS.partner(code)` gives `{ code, name }` or `null`, so it can
+  also show a visitor who referred them. A site that is not a Worker on the
+  same account can use `captureReferral(request)`, which takes any value
+  that could be a code. The service logs and ignores a sale whose code no
+  partner owns.
+
+  ```jsonc
+  "services": [{ "binding": "PARTNERS", "service": "partner-program", "entrypoint": "PartnerLookup" }]
+  ```
+
+## The program page
+
+`site` in the config is your company site's origin, and `programPath`
+(default `/partners`) is the program page's path on it. That page carries
+the application form, which posts to this service's `/apply`. Applicants
+land on `<programPath>/thanks`.
+
+With no site of your own, set `site` to this service's address, as the
+example config does, and the service serves a built-in page at
+`programPath`. In that case, don't choose a path the service already uses
+(anything under `/admin`, `/portal`, `/feed/v1` or `/.well-known`). Those
+routes take precedence, so the page is never shown, and the service logs a
+warning when the page is requested. On a site elsewhere, any path is fine.
+
+## Another email service
+
+Email goes through Cloudflare unless `worker.ts` names another service. For
+[Resend](https://resend.com):
+
+```ts
+import { createProgram, resend } from "partnerkit"
+import config from "./program.config"
+
+export { PartnerLookup } from "partnerkit"
+export default createProgram(config, {
+  email: (env) => resend(env.RESEND_API_KEY),
+})
+```
+
+1. Verify your domain in Resend, and set `EMAIL_FROM` in `wrangler.jsonc` to
+   an address on it. Set `ADMIN_EMAIL` as usual.
+2. Run `npx wrangler secret put RESEND_API_KEY` with an API key that can only
+   send.
+3. Remove `send_email` from `wrangler.jsonc`, and skip
+   `wrangler email sending enable`.
+
+With the key in `.dev.vars`, `wrangler dev` sends real email.
+
+For any other service, return an object with a `send` function of your own.
+It gets one message (`to`, `from`, `subject`, `text`, `html` and `replyTo`),
+and must throw if the service doesn't accept it: the portal takes back a
+sign-in link or feed token whose email failed.
+
+```ts
+import { createProgram, type Env, type SendEmail } from "partnerkit"
+
+const myService = (key: string): SendEmail => ({
+  async send(message) {
+    const res = await fetch("https://api.example.com/send", {
+      method: "POST",
+      headers: { Authorization: `Bearer ${key}`, "Content-Type": "application/json" },
+      body: JSON.stringify(message), // in the shape your service takes
+    })
+    if (!res.ok) throw new Error(`the email service returned ${res.status}`)
+    return { messageId: "" }
+  },
+})
+
+export default createProgram(config, {
+  email: (env: Env & { MY_KEY: string }) => myService(env.MY_KEY),
+})
+```
+
+## Two products on one Stripe account
+
+Each product has its own webhook endpoint and records every sale of its
+kind that the endpoint receives. Two products of the same kind of sale on
+one Stripe account are both sent every sale, so each sale has to say which
+product it is for:
+
+- Give each product the same `stripeAccount: "main"` in the config. A
+  product that is the only one of its kind on its account doesn't need it.
+- Pass `product: "<id>"` to `checkoutReferral`. It sets
+  `metadata.referral_product` beside the code: on the subscription for a
+  subscription product, on the Checkout Session for a one-time one. For a
+  Payment Link, set `referral_product` as metadata on the link itself in
+  Stripe.
+- Give each product a `STRIPE_KEY_<ID>` (Subscriptions read for a
+  subscription product, Checkout Sessions read for a one-time one).
+
+A sale is then recorded once, under the product it names. Each endpoint
+skips a sale that names the other product. A sale that names no product, or
+one that is not in the config, is logged and skipped.
+
+When an event doesn't carry the product, the service uses the key to read
+the subscription or session from Stripe. So subscriptions that were running
+before you set `stripeAccount` need `referral_product` added to their
+metadata in Stripe. To record a sale that was logged and skipped for lack of
+one, set it in Stripe and resend the event.
+
+## Retiring a product
+
+To stop offering a product, set `unlisted: true` on it. Partners no longer
+see its link or terms, and the welcome email no longer mentions it. Nothing
+else changes: a sale that names a partner's code still earns, so links
+already in circulation and subscriptions already running pay as promised,
+and refunds still count. At least one product must stay listed.
+
+To stop paying on it as well, set its `rateBps` to 0, and in admin clear the
+own rate of any partner who has one. A partner's own rate replaces the
+product's, even when the product's is 0.
+
+A product removed from the config records no more sales. Keep its
+`STRIPE_WEBHOOK_SECRET_<ID>` set for as long as its past sales can be
+refunded, so its endpoint still handles refunds and disputes.
+
+If the product shared a Stripe account with another, keep `stripeAccount`
+on the one that remains. It must go on leaving the retired product's
+renewals alone.
+
+## Upgrading
+
+`npm install partnerkit@latest`, then `npm run deploy`, which applies any
+new database migrations before the new code is deployed. (`npm update` is not
+enough: before 1.0 it stays on the minor version you have, so it would go
+from 0.1.0 to 0.1.1 but never to 0.2.0.) Read the release notes first: a
+release that needs two steps says so.

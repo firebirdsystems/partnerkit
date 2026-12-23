@@ -1,0 +1,309 @@
+/**
+ * Real D1, where it could differ from the unit suite's node:sqlite stand-in
+ * (tests/helpers/d1.ts): the schema, batch transactions, the SQL the ledger
+ * relies on (UPDATE ... FROM with CTEs, INSERT ... RETURNING, partial unique
+ * indexes), and D1's error text.
+ */
+import { env } from "cloudflare:test"
+import { beforeEach, describe, expect, it } from "vitest"
+import { recordPayout, recordSale, sweep } from "../../src/commissions"
+import { isUniqueViolation } from "../../src/d1"
+import { REQUESTED_CLASH } from "../../src/partner-data"
+import { addPartner, all, commission, insertCommission, isoIn, resetDb, workerEnv } from "./helpers"
+
+beforeEach(resetDb)
+
+describe("the schema on D1", () => {
+  it("creates every table, with none for terms", async () => {
+    const tables = (
+      await all<{ name: string }>(
+        "SELECT name FROM sqlite_master WHERE type = 'table' AND name NOT LIKE '\\_%' ESCAPE '\\' AND name NOT LIKE 'sqlite%' AND name <> 'd1_migrations' ORDER BY name",
+      )
+    ).map((t) => t.name)
+    expect(tables).toEqual([
+      "charges",
+      "codes",
+      "commissions",
+      "disputes",
+      "email_change_requests",
+      "events",
+      "feed_tokens",
+      "heartbeats",
+      "login_links",
+      "partner_rates",
+      "partners",
+      "payouts",
+      "refund_failures",
+      "sessions",
+    ])
+  })
+
+  it("enforces foreign keys", async () => {
+    await expect(insertCommission({ partner_id: 999 })).rejects.toThrow(/FOREIGN KEY/)
+  })
+
+  it("requires codes to be lower case and 4 to 64 characters", async () => {
+    const id = await addPartner("sarah")
+    for (const bad of ["SARA", "abc", "a".repeat(65)]) {
+      await expect(
+        env.DB.prepare("INSERT INTO codes (code, partner_id, created_at) VALUES (?, ?, 'x')").bind(bad, id).run(),
+      ).rejects.toThrow(/CHECK constraint/)
+    }
+  })
+
+  it("allows one live code per partner and any number of retired ones", async () => {
+    const id = await addPartner("sarah")
+    const add = (code: string, disabledAt: string | null) =>
+      env.DB.prepare("INSERT INTO codes (code, partner_id, created_at, disabled_at) VALUES (?, ?, 'x', ?)")
+        .bind(code, id, disabledAt)
+        .run()
+    await add("old-one", "2026-01-01")
+    await add("old-two", "2026-02-01")
+    await expect(add("second-live", null)).rejects.toThrow(/UNIQUE constraint/)
+  })
+
+  it("gives each commission a random public_id by default", async () => {
+    await addPartner("sarah")
+    await insertCommission({ id: "pi_a" })
+    await insertCommission({ id: "pi_b" })
+    const [a, b] = [await commission("pi_a"), await commission("pi_b")]
+    expect(a!.public_id).toMatch(/^[0-9a-f]{16}$/)
+    expect(a!.public_id).not.toBe(b!.public_id)
+  })
+
+  it("requires new_email exactly on email_change links", async () => {
+    const id = await addPartner("sarah")
+    const link = (purpose: string, newEmail: string | null) =>
+      env.DB.prepare(
+        "INSERT INTO login_links (token_hash, partner_id, created_at, expires_at, purpose, new_email) VALUES (?, ?, 'x', 'y', ?, ?)",
+      )
+        .bind(crypto.randomUUID(), id, purpose, newEmail)
+        .run()
+    await expect(link("email_change", null)).rejects.toThrow(/CHECK constraint/)
+    await expect(link("sign_in", "x@example.com")).rejects.toThrow(/CHECK constraint/)
+    await link("email_change", "x@example.com")
+  })
+})
+
+describe("requested codes on D1", () => {
+  const pending = (email: string, code: string | null) =>
+    env.DB.prepare(
+      "INSERT INTO partners (name, email, status, requested_code, created_at) VALUES ('P', ?, 'pending', ?, 'x') RETURNING id",
+    )
+      .bind(email, code)
+      .first<{ id: number }>()
+      .then((r) => r!.id)
+  const clash = (id: number) =>
+    env.DB.prepare(`SELECT ${REQUESTED_CLASH} FROM partners p WHERE p.id = ?`)
+      .bind(id)
+      .first<{ requested_clash: string | null }>()
+      .then((r) => r!.requested_clash)
+
+  it("applies the code rule to requested_code on insert and update", async () => {
+    for (const [i, bad] of ["SARAH", "Sarah", "abc", "a".repeat(65), "sa rah", "sarah!", "émile"].entries()) {
+      await expect(pending(`${i}@example.com`, bad), bad).rejects.toThrow(/CHECK constraint failed: requested_code/)
+    }
+    const id = await pending("ok@example.com", "sarah-reads_2")
+    await expect(
+      env.DB.prepare("UPDATE partners SET requested_code = 'Sarah' WHERE id = ?").bind(id).run(),
+    ).rejects.toThrow(/CHECK constraint failed: requested_code/)
+    await env.DB.prepare("UPDATE partners SET requested_code = NULL, name = 'Q' WHERE id = ?").bind(id).run()
+  })
+
+  it("flags a requested code that is taken, even by a retired code", async () => {
+    const owner = await addPartner("taken")
+    await env.DB.prepare("UPDATE codes SET disabled_at = 'x' WHERE partner_id = ?").bind(owner).run()
+    const a = await pending("a@example.com", "taken")
+    expect([await clash(a), await clash(owner)]).toEqual(["taken", null])
+  })
+
+  it("flags a requested code that another pending application shares", async () => {
+    const b = await pending("b@example.com", "podcast")
+    const c = await pending("c@example.com", "podcast")
+    const d = await pending("d@example.com", "solo")
+    const e = await pending("e@example.com", null)
+    expect([await clash(b), await clash(c), await clash(d), await clash(e)]).toEqual(["shared", "shared", null, null])
+    // Only pending applications count against each other.
+    await env.DB.prepare("UPDATE partners SET status = 'disabled' WHERE id = ?").bind(c).run()
+    expect(await clash(b)).toBeNull()
+  })
+})
+
+describe("D1 batches", () => {
+  it("roll back earlier statements when one fails", async () => {
+    await addPartner("sarah")
+    await expect(
+      env.DB.batch([
+        env.DB.prepare(
+          "INSERT INTO partners (name, email, status, created_at) VALUES ('Kept?', 'kept@example.com', 'active', 'x')",
+        ),
+        env.DB.prepare(
+          "INSERT INTO partners (name, email, status, created_at) VALUES ('Clash', 'sarah@example.com', 'active', 'x')",
+        ),
+      ]),
+    ).rejects.toThrow()
+    expect(await all("SELECT * FROM partners WHERE email = 'kept@example.com'")).toEqual([])
+  })
+
+  it("see their own earlier writes", async () => {
+    const [, read] = await env.DB.batch([
+      env.DB.prepare(
+        "INSERT INTO partners (name, email, status, created_at) VALUES ('A', 'a@example.com', 'active', 'x')",
+      ),
+      env.DB.prepare("SELECT count(*) AS n FROM partners"),
+    ])
+    expect(read.results).toEqual([{ n: 1 }])
+  })
+
+  it("report changes per statement, which recordSale and sweep read", async () => {
+    await addPartner("sarah")
+    const insert = () =>
+      env.DB.prepare(
+        "INSERT INTO events (account, id, type, handled_at) VALUES ('cadence', 'evt_1', 't', 'x') ON CONFLICT DO NOTHING",
+      )
+    const [first, again] = await env.DB.batch([insert(), insert()])
+    expect(first.meta.changes).toBe(1)
+    // A conflict that does nothing changes nothing: the duplicate path depends on it.
+    expect(again.meta.changes).toBe(0)
+  })
+})
+
+describe("D1 errors", () => {
+  it("are unique violations for a UNIQUE clash", async () => {
+    await addPartner("sarah")
+    const err = await env.DB.prepare(
+      "INSERT INTO partners (name, email, status, created_at) VALUES ('X', 'sarah@example.com', 'active', 'x')",
+    )
+      .run()
+      .catch((e: unknown) => e)
+    expect(isUniqueViolation(err)).toBe(true)
+  })
+
+  it("are unique violations for a primary key clash", async () => {
+    await addPartner("sarah")
+    await insertCommission({ id: "pi_dup" })
+    expect(isUniqueViolation(await insertCommission({ id: "pi_dup" }).catch((e: unknown) => e))).toBe(true)
+  })
+
+  it("are not unique violations for a CHECK failure", async () => {
+    const err = await env.DB.prepare(
+      "INSERT INTO partners (name, email, status, created_at) VALUES ('X', 'x@example.com', 'bogus', 'x')",
+    )
+      .run()
+      .catch((e: unknown) => e)
+    expect(err).toBeInstanceOf(Error)
+    expect(isUniqueViolation(err)).toBe(false)
+  })
+})
+
+// tests/helpers/d1.ts copies both behaviours.
+describe("D1 binds", () => {
+  it("reject undefined instead of storing NULL", () => {
+    // It throws at bind(), before anything runs.
+    expect(() => env.DB.prepare("SELECT ? AS v").bind(undefined)).toThrow(/D1_TYPE_ERROR/)
+  })
+
+  it("store booleans as 1 and 0", async () => {
+    expect(await env.DB.prepare("SELECT ? AS t, ? AS f").bind(true, false).first()).toEqual({ t: 1, f: 0 })
+  })
+})
+
+describe("payouts on D1 (INSERT ... RETURNING and the EXISTS guard in one batch)", () => {
+  it("pays every payable row of the partner in that currency", async () => {
+    const id = await addPartner("sarah")
+    await insertCommission({ id: "pi_1", partner_id: id, state: "payable", amount_cents: 2000 })
+    await insertCommission({ id: "pi_2", partner_id: id, state: "payable", amount_cents: 1500 })
+    await insertCommission({ id: "pi_held", partner_id: id, state: "held", amount_cents: 9000 })
+
+    const result = await recordPayout(workerEnv, id, "usd", "PP-1", "admin@example.com")
+    expect(result).toMatchObject({ ok: true, amountCents: 3500 })
+    const payoutId = (result as { id: string }).id
+    expect(await all("SELECT id, state, payout_id FROM commissions ORDER BY id")).toEqual([
+      { id: "pi_1", state: "paid", payout_id: payoutId },
+      { id: "pi_2", state: "paid", payout_id: payoutId },
+      { id: "pi_held", state: "held", payout_id: null },
+    ])
+  })
+
+  it("records nothing below the minimum", async () => {
+    const id = await addPartner("sarah")
+    await insertCommission({ id: "pi_1", partner_id: id, state: "payable", amount_cents: 2499 })
+    expect(await recordPayout(workerEnv, id, "usd", "PP-1", "admin@example.com")).toMatchObject({ ok: false })
+    expect(await all("SELECT * FROM payouts")).toEqual([])
+    expect((await commission("pi_1"))!.state).toBe("payable")
+  })
+
+  it("refuses when the balance isn't the one the admin saw", async () => {
+    const id = await addPartner("sarah")
+    await insertCommission({ id: "pi_1", partner_id: id, state: "payable", amount_cents: 3000 })
+    expect(await recordPayout(workerEnv, id, "usd", "PP-1", "admin@example.com", 2900)).toMatchObject({ ok: false })
+    expect(await recordPayout(workerEnv, id, "usd", "PP-1", "admin@example.com", 3000)).toMatchObject({ ok: true })
+  })
+})
+
+describe("a PayPal reference on D1", () => {
+  it("is refused the second time, in any letter case", async () => {
+    const id = await addPartner("sarah")
+    await insertCommission({ id: "pi_1", partner_id: id, state: "payable" })
+    expect(await recordPayout(workerEnv, id, "usd", "PP-1", "admin@x")).toMatchObject({ ok: true })
+    await insertCommission({ id: "pi_2", partner_id: id, state: "payable" })
+    expect(await recordPayout(workerEnv, id, "usd", "pp-1", "admin@x")).toEqual({
+      ok: false,
+      error: "A payout with PayPal reference pp-1 is already recorded.",
+    })
+    expect(await commission("pi_2")).toMatchObject({ state: "payable", payout_id: null })
+  })
+})
+
+describe("a payment sent before the balance changed, on D1", () => {
+  it("is recorded in full, with the difference carried over", async () => {
+    const id = await addPartner("sarah")
+    await insertCommission({ id: "pi_1", partner_id: id, state: "payable", amount_cents: 1500 })
+    const res = await recordPayout(workerEnv, id, "usd", "PP-1", "admin@x", 3000, true)
+    expect(res).toMatchObject({ ok: true, amountCents: 3000 })
+    expect(await commission("pi_1:adj:1")).toMatchObject({ state: "payable", amount_cents: -1500, payout_id: null })
+    expect(await commission("pi_1:adj:2")).toMatchObject({ state: "paid", amount_cents: 1500 })
+  })
+})
+
+describe("the commission window on D1 (ids passed through json_each)", () => {
+  const invoice = (id: string, at: string) =>
+    recordSale(workerEnv, {
+      id,
+      product: "cadence",
+      code: "sarah",
+      plan: "Family",
+      customerRef: "cus_1",
+      chargeId: null,
+      paymentIntent: `pi_${id}`,
+      basisCents: 20000,
+      chargedCents: 20000,
+      currency: "usd",
+      paidAt: at,
+      windowAt: at,
+      customerEmail: null,
+    })
+
+  it("takes back a paid 13th invoice when the 1st arrives after it", async () => {
+    const id = await addPartner("sarah")
+    expect(await invoice("in_13", "2027-01-15T10:00:00.000Z")).toBe("recorded")
+    expect(await commission("in_13")).toMatchObject({ window_months: 12 })
+    await env.DB.prepare("UPDATE commissions SET state = 'payable'").run()
+    await recordPayout(workerEnv, id, "usd", "PP-1", "admin@x")
+    expect(await invoice("in_1", "2026-01-15T10:00:00.000Z")).toBe("recorded")
+    expect(await commission("in_13")).toMatchObject({ state: "paid", reversed_reason: "outside_window" })
+    expect(await commission("in_13:adj:1")).toMatchObject({ amount_cents: -4000, state: "payable" })
+    expect(await commission("in_1")).toMatchObject({ state: "held" })
+  })
+})
+
+describe("the sweep on D1", () => {
+  it("makes only past-hold rows payable", async () => {
+    const id = await addPartner("sarah")
+    await insertCommission({ id: "pi_due", partner_id: id, payable_at: isoIn(-1) })
+    await insertCommission({ id: "pi_later", partner_id: id, payable_at: isoIn(1) })
+    expect(await sweep(workerEnv)).toBe(1)
+    expect((await commission("pi_due"))!.state).toBe("payable")
+    expect((await commission("pi_later"))!.state).toBe("held")
+  })
+})

@@ -1,0 +1,81 @@
+// The deployment the tests and `wrangler dev` run: the package with the
+// made-up program in program.config.ts. It is never deployed (the database
+// id is a placeholder), and is not part of the package: an install starts
+// from template/wrangler.jsonc.
+{
+  "$schema": "node_modules/wrangler/config-schema.json",
+  "name": "partner-program",
+  "main": "worker.ts",
+  "compatibility_date": "2026-09-25",
+  // The Worker owns the whole hostname. No workers.dev or preview URLs, so
+  // admin is only reachable through the hostname Cloudflare Access guards.
+  "routes": [
+    {
+      "pattern": "partners.works.example",
+      "custom_domain": true
+    }
+  ],
+  "workers_dev": false,
+  "preview_urls": false,
+  "observability": {
+    "enabled": true
+  },
+  // Daily, 06:15 UTC: held commissions past their hold become payable.
+  "triggers": {
+    "crons": ["15 6 * * *"]
+  },
+  // Secrets are not stored here: for `wrangler dev` they go in .dev.vars
+  // (.dev.vars.example), and the integration tests set their own.
+  "vars": {
+    "ACCESS_TEAM_DOMAIN": "exampleworks.cloudflareaccess.com",
+    // Sign-in links and notices come from here; the domain must be onboarded
+    // to Email Sending (npx wrangler email sending enable works.example).
+    "EMAIL_FROM": "partners@works.example",
+    // New applications are announced here, and partner emails reply to it.
+    "ADMIN_EMAIL": "admin@works.example",
+    // The company site, whose /partners form posts to /apply.
+    "SITE_ORIGIN": "https://works.example"
+  },
+  // Cloudflare Email Service: transactional mail only.
+  "send_email": [
+    {
+      "name": "EMAIL"
+    }
+  ],
+  // Per-IP (and, for sign-in, per-email) limits. Namespace ids are unique per account.
+  "ratelimits": [
+    {
+      "name": "LOGIN_LIMITER",
+      "namespace_id": "1201",
+      "simple": {
+        "limit": 5,
+        "period": 60
+      }
+    },
+    {
+      "name": "APPLY_LIMITER",
+      "namespace_id": "1202",
+      "simple": {
+        "limit": 3,
+        "period": 60
+      }
+    },
+    {
+      "name": "FEED_LIMITER",
+      "namespace_id": "1203",
+      "simple": {
+        "limit": 60,
+        "period": 60
+      }
+    }
+  ],
+  // Local only: the schema is applied to wrangler's local D1.
+  "d1_databases": [
+    {
+      "binding": "DB",
+      "database_name": "partner-program",
+      "database_id": "00000000-0000-0000-0000-000000000000",
+      "migrations_dir": "schema"
+    }
+  ]
+}

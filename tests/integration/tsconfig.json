@@ -1,0 +1,17 @@
+{
+  // The integration suite runs in workerd, so it takes the Workers runtime's
+  // types (worker-configuration.d.ts, from `npm run types:integration`) over
+  // the DOM and Node ones the root tsconfig uses.
+  "compilerOptions": {
+    "target": "ES2022",
+    "module": "ES2022",
+    "moduleResolution": "Bundler",
+    "lib": ["ES2022"],
+    "types": ["@cloudflare/vitest-plugin/types"],
+    "resolveJsonModule": true,
+    "strict": true,
+    "noEmit": true,
+    "skipLibCheck": true
+  },
+  "include": ["./**/*.ts", "../fixtures/**/*.ts", "../../worker.ts"]
+}

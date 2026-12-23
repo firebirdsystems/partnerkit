@@ -1,0 +1,105 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "Partner program description",
+  "type": "object",
+  "required": [
+    "spec",
+    "software",
+    "company",
+    "site",
+    "program_url",
+    "portal_url",
+    "feed_url",
+    "status_url",
+    "cookie_days",
+    "products"
+  ],
+  "properties": {
+    "spec": {
+      "const": 1
+    },
+    "software": {
+      "type": "object",
+      "required": ["version"],
+      "properties": {
+        "version": {
+          "type": "string",
+          "pattern": "^\\d+\\.\\d+\\.\\d+"
+        }
+      }
+    },
+    "company": {
+      "type": "string",
+      "minLength": 1
+    },
+    "site": {
+      "type": "string",
+      "pattern": "^https://"
+    },
+    "program_url": {
+      "type": "string",
+      "pattern": "^https://"
+    },
+    "portal_url": {
+      "type": "string",
+      "pattern": "^https://"
+    },
+    "feed_url": {
+      "type": "string",
+      "pattern": "^https://.+/feed/v1/$"
+    },
+    "status_url": {
+      "type": "string",
+      "pattern": "^https://"
+    },
+    "cookie_days": {
+      "type": "integer",
+      "minimum": 1
+    },
+    "products": {
+      "type": "array",
+      "minItems": 1,
+      "items": {
+        "type": "object",
+        "required": ["product", "name", "url", "sale", "terms"],
+        "properties": {
+          "product": {
+            "type": "string",
+            "pattern": "^[a-z][a-z0-9_]{0,31}$"
+          },
+          "name": {
+            "type": "string",
+            "minLength": 1
+          },
+          "url": {
+            "type": "string",
+            "pattern": "^https://"
+          },
+          "sale": {
+            "enum": ["subscription", "one_time"]
+          },
+          "terms": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["rate_bps", "months", "hold_days"],
+            "properties": {
+              "rate_bps": {
+                "type": "integer",
+                "minimum": 0,
+                "maximum": 10000
+              },
+              "months": {
+                "type": ["integer", "null"],
+                "minimum": 1
+              },
+              "hold_days": {
+                "type": "integer",
+                "minimum": 0
+              }
+            }
+          }
+        }
+      }
+    }
+  }
+}

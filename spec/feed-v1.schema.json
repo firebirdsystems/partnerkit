@@ -1,0 +1,210 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "Partner feed, v1",
+  "description": "The fields of each response are fixed for v1: additionalProperties is false throughout.",
+  "$defs": {
+    "summary": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["generated_at", "month_start", "products"],
+      "properties": {
+        "generated_at": {
+          "type": "string",
+          "pattern": "^\\d{4}-\\d{2}-\\d{2}T\\d{2}:\\d{2}:\\d{2}(\\.\\d+)?Z$"
+        },
+        "month_start": {
+          "type": "string",
+          "pattern": "^\\d{4}-\\d{2}-\\d{2}T\\d{2}:\\d{2}:\\d{2}(\\.\\d+)?Z$"
+        },
+        "products": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["product", "name", "terms", "currency", "lifetime", "month", "held", "payable"],
+            "properties": {
+              "product": {
+                "type": "string",
+                "pattern": "^[a-z][a-z0-9_]{0,31}$"
+              },
+              "name": {
+                "type": "string"
+              },
+              "terms": {
+                "type": "object",
+                "additionalProperties": false,
+                "required": ["rate_bps", "months", "hold_days"],
+                "properties": {
+                  "rate_bps": {
+                    "type": "integer",
+                    "minimum": 0,
+                    "maximum": 10000
+                  },
+                  "months": {
+                    "type": ["integer", "null"],
+                    "minimum": 1
+                  },
+                  "hold_days": {
+                    "type": "integer",
+                    "minimum": 0
+                  }
+                }
+              },
+              "currency": {
+                "type": "string",
+                "pattern": "^[a-z]{3}$"
+              },
+              "lifetime": {
+                "type": "object",
+                "additionalProperties": false,
+                "required": ["referrals", "paid_sales", "earned", "paid_out"],
+                "properties": {
+                  "referrals": {
+                    "type": "integer",
+                    "minimum": 0
+                  },
+                  "paid_sales": {
+                    "type": "integer",
+                    "minimum": 0
+                  },
+                  "earned": {
+                    "type": "integer"
+                  },
+                  "paid_out": {
+                    "type": "integer"
+                  }
+                }
+              },
+              "month": {
+                "type": "object",
+                "additionalProperties": false,
+                "required": ["referrals", "paid_sales", "earned", "paid_out"],
+                "properties": {
+                  "referrals": {
+                    "type": "integer",
+                    "minimum": 0
+                  },
+                  "paid_sales": {
+                    "type": "integer",
+                    "minimum": 0
+                  },
+                  "earned": {
+                    "type": "integer"
+                  },
+                  "paid_out": {
+                    "type": "integer"
+                  }
+                }
+              },
+              "held": {
+                "type": "integer"
+              },
+              "payable": {
+                "type": "integer"
+              }
+            }
+          }
+        }
+      }
+    },
+    "commissions": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["generated_at", "next_since", "data", "next_cursor"],
+      "properties": {
+        "generated_at": {
+          "type": "string",
+          "pattern": "^\\d{4}-\\d{2}-\\d{2}T\\d{2}:\\d{2}:\\d{2}(\\.\\d+)?Z$"
+        },
+        "next_since": {
+          "type": "string",
+          "pattern": "^\\d{4}-\\d{2}-\\d{2}T\\d{2}:\\d{2}:\\d{2}(\\.\\d+)?Z$"
+        },
+        "next_cursor": {
+          "type": ["string", "null"]
+        },
+        "data": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": [
+              "id",
+              "product",
+              "plan",
+              "paid_at",
+              "payable_at",
+              "amount_cents",
+              "currency",
+              "state",
+              "reversed_reason",
+              "payout_id",
+              "updated_at"
+            ],
+            "properties": {
+              "id": {
+                "type": "string",
+                "pattern": "^c_"
+              },
+              "product": {
+                "type": "string",
+                "pattern": "^[a-z][a-z0-9_]{0,31}$"
+              },
+              "plan": {
+                "type": "string"
+              },
+              "paid_at": {
+                "type": "string",
+                "pattern": "^\\d{4}-\\d{2}-\\d{2}T\\d{2}:\\d{2}:\\d{2}(\\.\\d+)?Z$"
+              },
+              "payable_at": {
+                "type": "string",
+                "pattern": "^\\d{4}-\\d{2}-\\d{2}T\\d{2}:\\d{2}:\\d{2}(\\.\\d+)?Z$"
+              },
+              "amount_cents": {
+                "type": "integer"
+              },
+              "currency": {
+                "type": "string",
+                "pattern": "^[a-z]{3}$"
+              },
+              "state": {
+                "enum": ["held", "payable", "paid", "reversed"]
+              },
+              "reversed_reason": {
+                "type": ["string", "null"]
+              },
+              "payout_id": {
+                "type": ["string", "null"]
+              },
+              "updated_at": {
+                "type": "string",
+                "pattern": "^\\d{4}-\\d{2}-\\d{2}T\\d{2}:\\d{2}:\\d{2}(\\.\\d+)?Z$"
+              }
+            }
+          }
+        }
+      }
+    },
+    "token_revoked": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["revoked"],
+      "properties": {
+        "revoked": {
+          "const": true
+        }
+      }
+    },
+    "error": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["error"],
+      "properties": {
+        "error": {
+          "type": "string"
+        }
+      }
+    }
+  }
+}

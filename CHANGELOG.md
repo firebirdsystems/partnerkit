@@ -1,0 +1,31 @@
+# Changelog
+
+Notable changes to partnerkit. The format follows
+[Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and versions follow
+[Semantic Versioning](https://semver.org/). Before 1.0, a minor version may
+include breaking changes; each one is called out here.
+
+A release that changes the database adds a file to `schema/`. Deploying with
+the template's `npm run deploy` applies it before the new code goes up.
+
+## Unreleased
+
+## 0.1.0
+
+First release.
+
+- Commission ledger driven by Stripe webhooks: subscriptions and one-time
+  sales, refunds and disputes, several products and Stripe accounts.
+- Partner portal: sign-in by emailed link, referral links, commissions,
+  payouts, CSV export, and tokens for a JSON feed.
+- Admin behind Cloudflare Access: applications, partners, per-partner rates
+  and payouts.
+- Built-in program page with an application form, for a company whose site is
+  the service itself.
+- `partnerkit/site`: helpers that carry a partner's code from a `?ref=` link
+  to the Stripe checkout.
+- Email through Cloudflare, Resend (`resend`) or a service of your own, with
+  the `email` option of `createProgram`.
+- Public program description and status documents, and the versioned partner
+  feed, specified in `spec/`.
+- Starter template in `template/`.

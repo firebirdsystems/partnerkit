@@ -1,0 +1,7 @@
+node_modules
+package-lock.json
+reports
+.stryker-tmp*
+.wrangler
+tests/fixtures
+tests/integration/worker-configuration.d.ts

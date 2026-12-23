@@ -1,0 +1,65 @@
+import { createHash } from "node:crypto"
+import { readdirSync, readFileSync } from "node:fs"
+import path from "node:path"
+import { DatabaseSync } from "node:sqlite"
+import { describe, expect, it } from "vitest"
+
+/**
+ * An install applies schema/ in file order with `wrangler d1 migrations
+ * apply`. D1 records each applied file by name and never reruns it, so a
+ * released file must not change; a schema change is a new file. RELEASED
+ * pins each released file to its SHA-256.
+ */
+const RELEASED: Record<string, string> = {
+  "0001_init.sql": "2a1be98f0a1027a8bc164b17188e57b20195cbf0644272aa50769a856c6ff8ef",
+}
+const DIR = path.resolve(import.meta.dirname, "../schema")
+const names = () =>
+  readdirSync(DIR)
+    .filter((f) => f.endsWith(".sql"))
+    .sort()
+const read = (f: string) => readFileSync(path.join(DIR, f), "utf8")
+
+function freshDb() {
+  const db = new DatabaseSync(":memory:")
+  db.exec("PRAGMA foreign_keys = ON")
+  for (const f of names()) db.exec(read(f))
+  return db
+}
+
+describe("the schema an install applies", () => {
+  it("has a pinned hash for every file", () => {
+    // Add a new file's hash (shasum -a 256 schema/<file>) when it is released.
+    expect(names()).toEqual(Object.keys(RELEASED))
+  })
+
+  it("leaves every released file unchanged", () => {
+    for (const [f, hash] of Object.entries(RELEASED))
+      expect(createHash("sha256").update(read(f)).digest("hex"), f).toBe(hash)
+  })
+
+  it("numbers its files in the order they apply", () => {
+    names().forEach((f, i) => expect(f).toMatch(new RegExp(`^${String(i + 1).padStart(4, "0")}_[a-z0-9_]+\\.sql$`)))
+  })
+
+  it("has only schema in the first file", () => {
+    expect(read("0001_init.sql")).not.toMatch(/INSERT INTO|_new\b|CREATE TABLE programs/i)
+  })
+
+  it("starts with every table empty", () => {
+    const db = freshDb()
+    const tables = db
+      .prepare("SELECT name FROM sqlite_master WHERE type = 'table' AND name NOT LIKE 'sqlite_%'")
+      .all() as { name: string }[]
+    expect(tables.length).toBeGreaterThan(10)
+    for (const { name } of tables)
+      expect(db.prepare(`SELECT COUNT(*) AS n FROM "${name}"`).get(), name).toEqual({ n: 0 })
+  })
+
+  it("accepts a product by any id", () => {
+    const db = freshDb()
+    db.exec(`INSERT INTO partners (id, name, email, status, created_at) VALUES (1, 'A', 'a@example.com', 'active', 'x');
+      INSERT INTO partner_rates (partner_id, product, rate_bps, set_at) VALUES (1, 'any_product_2', 1000, 'x')`)
+    expect(db.prepare("PRAGMA foreign_key_check").all()).toEqual([])
+  })
+})

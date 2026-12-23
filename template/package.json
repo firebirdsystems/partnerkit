@@ -1,0 +1,16 @@
+{
+  "name": "my-partner-program",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "dev": "wrangler dev",
+    "deploy": "wrangler d1 migrations apply partner-program --remote && wrangler deploy",
+    "tail": "wrangler tail"
+  },
+  "dependencies": {
+    "partnerkit": "^0.1.0"
+  },
+  "devDependencies": {
+    "wrangler": "^4.110.0"
+  }
+}
