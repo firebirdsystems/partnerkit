@@ -10,16 +10,25 @@
  * The signature is checked against the secret of the product in the path, so
  * an event can't be credited to another product. Products that share a Stripe
  * account each receive every sale; saleVerdict decides whose it is.
+ *
+ * A product with promotionCodes also credits a sale by the promotion code the
+ * customer paid with: see promotionPartner.
  */
 
 import {
   chargeAmountKnown,
   disputeTakes,
+  isActivePartnerCode,
+  dropPromotionCredit,
+  keepPromotionCredit,
+  promotionCredit,
   recordRefundFailure,
   recordSale,
+  samePartner,
   unclearRefundTotals,
   updateCharge,
   type ChargeUpdate,
+  type Credit,
   type Payment,
   type Sale,
 } from "./commissions"
@@ -251,6 +260,112 @@ async function currentMetadata(env: Env, product: Product, path: string): Promis
   return ((await res.json()) as { metadata?: unknown }).metadata
 }
 
+/** Reads an object from Stripe with the product's key. Throws if it can't, so the event is redelivered. */
+async function stripeRead(env: Env, product: Product, path: string, why: string): Promise<Record<string, unknown>> {
+  const keyName = secretName("STRIPE_KEY", product)
+  const key = env[keyName]
+  if (!key) throw new Error(`${keyName} is not set, so ${why}`)
+  const res = await fetch(`https://api.stripe.com/v1/${path}`, {
+    headers: { Authorization: `Bearer ${key}` },
+    signal: AbortSignal.timeout(STRIPE_TIMEOUT_MS),
+  })
+  if (!res.ok)
+    throw new Error(`Stripe returned ${res.status} for ${path}, so ${why}. ${keyName} needs ${PROMOTION_ACCESS}.`)
+  return (await res.json()) as Record<string, unknown>
+}
+
+const PROMOTION_ACCESS =
+  "Promotion Codes read, with Invoices read for a subscription product or Checkout Sessions read for a one_time one"
+/** More promotion codes than this on one sale aren't looked at. */
+const MAX_PROMOTIONS = 10
+
+/** The promotion codes among discounts, each an id or the object in full. A discount that is only an id has none to show. */
+const promotionsOf = (discounts: unknown): unknown[] =>
+  (Array.isArray(discounts) ? discounts : []).map((d) => obj(d)?.promotion_code).filter((p) => str(p) || obj(p))
+
+/**
+ * The partner whose promotion code a sale was paid with, or null if none of `promotions` is a
+ * partner's. Each is a promotion code's id, read from Stripe here, or the object in full.
+ *
+ * A promotion code is a partner's when its metadata.referral_code is an active partner's code, or else
+ * when its own text is their current code. One that is neither is the company's own promotion, or a
+ * partner's who has been disabled, and credits nobody, so a link's code still counts on that sale.
+ *
+ * `kept` is the code a subscription was credited by when it started, for its first invoice read again.
+ */
+async function promotionPartner(
+  env: Env,
+  product: Product,
+  promotions: unknown[],
+  kept: string | null = null,
+): Promise<(Credit & { promotionCode: string }) | null> {
+  for (const named of promotions.slice(0, MAX_PROMOTIONS)) {
+    const promotion =
+      obj(named) ??
+      (await stripeRead(
+        env,
+        product,
+        `promotion_codes/${encodeURIComponent(named as string)}`,
+        "the sale's promotion code can't be read to see whether it is a partner's",
+      ))
+    const typed = str(promotion.code)
+    if (!typed) continue
+    // The metadata is the company naming a partner, by any code of theirs. The text only happens to
+    // spell one, so it has to be the code the partner uses now. Either way the partner has to be active.
+    //
+    // A subscription's first invoice read again makes two exceptions, so that a partner who changes
+    // code, or is disabled for a while, keeps the subscriptions they brought. Metadata that names any
+    // code of the partner the subscription was credited to counts. Text counts only if it is the very
+    // code the subscription was credited by: another retired code of theirs that it spells is still a
+    // coincidence.
+    const stated = normalizeCode(obj(promotion.metadata)?.referral_code)
+    const spelled = normalizeCode(typed)
+    const code =
+      stated && ((kept !== null && (await samePartner(env, stated, kept))) || (await isActivePartnerCode(env, stated)))
+        ? stated
+        : spelled && (spelled === kept || (await isActivePartnerCode(env, spelled, true)))
+          ? spelled
+          : null
+    if (code) return { code, promotionCode: typed.slice(0, 200) }
+  }
+  return null
+}
+
+/**
+ * An invoice's promotion codes. Its event gives each discount as an id (since API version 2020-08-27;
+ * one `discount` object before), and a discount can't be fetched by id, so the invoice is read with
+ * them expanded. An invoice with no discount costs no call.
+ */
+async function invoicePromotions(env: Env, product: Product, invoice: Record<string, unknown>, id: string) {
+  const discounts = invoiceDiscounts(invoice)
+  if (!discounts.some((d) => typeof d === "string")) return promotionsOf(discounts)
+  const path = `invoices/${encodeURIComponent(id)}?expand[]=discounts.promotion_code`
+  return promotionsOf((await stripeRead(env, product, path, `invoice ${id}'s promotion code can't be read`)).discounts)
+}
+
+const invoiceDiscounts = (invoice: Record<string, unknown>): unknown[] =>
+  Array.isArray(invoice.discounts) ? invoice.discounts : invoice.discount ? [invoice.discount] : []
+
+/** Whether a Checkout Session's event shows a discount that may be a promotion code's: one listed, or an amount taken off that the event doesn't account for. */
+const sessionDiscounted = (session: Record<string, unknown>) =>
+  Array.isArray(session.discounts) && session.discounts.length > 0
+    ? promotionsOf(session.discounts).length > 0
+    : (num(obj(session.total_details)?.amount_discount) ?? 0) > 0
+
+/**
+ * A Checkout Session's promotion codes. Its event lists its discounts since API version 2025-01-27,
+ * and what it lists is taken as it stands. When it lists none and shows an amount taken off, the
+ * session is read from Stripe with the breakdown of its total, which every version has.
+ */
+async function sessionPromotions(env: Env, product: Product, session: Record<string, unknown>) {
+  const id = str(session.id)
+  if ((Array.isArray(session.discounts) && session.discounts.length > 0) || !id) return promotionsOf(session.discounts)
+  const path = `checkout/sessions/${encodeURIComponent(id)}?expand[]=total_details.breakdown`
+  const read = await stripeRead(env, product, path, `checkout session ${id}'s promotion code can't be read`)
+  const breakdown = obj(obj(read.total_details)?.breakdown)?.discounts
+  return promotionsOf((Array.isArray(breakdown) ? breakdown : []).map((d) => obj(d)?.discount))
+}
+
 /**
  * Replaces the ledger's guesses at refund totals and disputed shares (see unclearRefundTotals)
  * with what Stripe says. A webhook passes its charge and product, and an error
@@ -423,6 +538,11 @@ async function dispatch(env: Env, product: Product, event: StripeEvent): Promise
  * the subscription's metadata (referral_code), and Stripe copies it onto every
  * invoice: under parent.subscription_details since API version 2025-03-31,
  * under subscription_details before.
+ *
+ * With promotionCodes, a partner's promotion code on the subscription's first
+ * invoice counts ahead of that, for that invoice and every later one of the
+ * subscription: otherwise a customer who followed one partner's link and then
+ * typed another's code would go back to the first from the second invoice on.
  */
 async function subscriptionInvoice(
   env: Env,
@@ -432,7 +552,7 @@ async function subscriptionInvoice(
 ): Promise<string> {
   const id = str(invoice.id)
   const paid = num(invoice.amount_paid)
-  if (!id || paid === null || paid <= 0) return "ignored"
+  if (!id || paid === null) return "ignored"
 
   // The line the payment is for gives the plan name and period. It isn't
   // always the first: a mid-cycle plan change can put a proration credit for
@@ -445,11 +565,26 @@ async function subscriptionInvoice(
     charged[0] ??
     lines[0] ??
     null
+  const paidAtUnix = num(obj(invoice.status_transitions)?.paid_at) ?? event.created
+  const windowAt = unixToIso(num(obj(line?.period)?.start) ?? paidAtUnix)
 
   const details = obj(obj(invoice.parent)?.subscription_details) ?? obj(invoice.subscription_details)
-  const code = normalizeCode(obj(details?.metadata)?.referral_code)
-  if (!code) return "no code"
   const subscription = idOf(details?.subscription) ?? idOf(invoice.subscription)
+  const linked = normalizeCode(obj(details?.metadata)?.referral_code)
+  // A promotion code counts on the invoice that starts a subscription, and on no other: one added to a
+  // running subscription would hand a partner a customer the company already had. An invoice of no
+  // subscription (a one-time sale's, or one sent by hand) is no sale of this product.
+  const discounted =
+    productConfig(product)?.promotionCodes === true &&
+    subscription !== null &&
+    invoice.billing_reason === "subscription_create" &&
+    invoiceDiscounts(invoice).length > 0
+  // An invoice for nothing earns nothing, but a first month free is where a promotion code is typed.
+  if (paid <= 0 && !discounted) return "ignored"
+  const kept =
+    productConfig(product)?.promotionCodes && subscription ? await promotionCredit(env, product, subscription) : null
+  if (!linked && !discounted && !kept) return "no code"
+  // Before anything is read from Stripe or kept: on a shared account the sale may be another product's.
   if (
     !(await isOurSale(
       env,
@@ -460,6 +595,22 @@ async function subscriptionInvoice(
     ))
   )
     return OTHER_PRODUCT
+
+  let credit: Credit | null = kept
+  if (discounted) {
+    const typed = await promotionPartner(env, product, await invoicePromotions(env, product, invoice, id), kept?.code)
+    // The first invoice decides, each time it is read. Sent again, one that recorded nothing (it was for
+    // nothing, or was refused) moves the credit to another partner its promotion code now names, or drops
+    // it if the code names none. Every other mistake is corrected in the database: an invoice that
+    // recorded a sale is answered as a duplicate before it gets here, one that lists no discount never
+    // reaches this step, and promotionPartner goes on counting the partner already credited.
+    if (typed) await keepPromotionCredit(env, product, subscription!, typed)
+    else if (kept) await dropPromotionCredit(env, product, subscription!)
+    credit = typed
+  }
+  if (paid <= 0) return "ignored"
+  credit ??= linked ? { code: linked, promotionCode: null } : null
+  if (!credit) return "no code"
 
   const excludingTax = num(invoice.total_excluding_tax)
   if (excludingTax === null) throw new Error(`invoice ${id} has no total_excluding_tax`)
@@ -479,11 +630,10 @@ async function subscriptionInvoice(
       ? () => invoicePayments(env, product, id)
       : undefined
 
-  const paidAtUnix = num(obj(invoice.status_transitions)?.paid_at) ?? event.created
   const sale: Sale = {
     id,
     product,
-    code,
+    ...credit,
     plan: planLabel(str(line?.description)) ?? "Subscription",
     customerRef: idOf(invoice.customer),
     chargeId,
@@ -493,7 +643,7 @@ async function subscriptionInvoice(
     basisCents: basis,
     currency: (str(invoice.currency) ?? "usd").toLowerCase(),
     paidAt: unixToIso(paidAtUnix),
-    windowAt: unixToIso(num(obj(line?.period)?.start) ?? paidAtUnix),
+    windowAt,
     customerEmail: str(invoice.customer_email),
   }
   return recordSale(env, sale)
@@ -553,8 +703,9 @@ async function invoicePayments(env: Env, product: Product, invoiceId: string): P
 /**
  * A one-time sale. The partner's code arrives as metadata.referral_code, or as
  * client_reference_id unless codeIn is "metadata" (the site uses that field
- * itself). The basis is what the buyer paid less tax, after any promotion
- * code, so no commission is paid on a discount.
+ * itself). With promotionCodes, a partner's promotion code on the session
+ * counts ahead of either. The basis is what the buyer paid less tax, after any
+ * promotion code, so no commission is paid on a discount.
  */
 async function checkoutSession(
   env: Env,
@@ -566,11 +717,13 @@ async function checkoutSession(
   const paymentIntent = idOf(session.payment_intent)
   const total = num(session.amount_total)
   if (!paymentIntent || total === null || total <= 0) return "ignored"
-  const code =
+  const linked =
     normalizeCode(obj(session.metadata)?.referral_code) ??
     (productConfig(product)?.codeIn === "metadata" ? null : normalizeCode(session.client_reference_id))
-  if (!code) return "no code"
+  const discounted = productConfig(product)?.promotionCodes === true && sessionDiscounted(session)
+  if (!linked && !discounted) return "no code"
   const sessionId = str(session.id)
+  // Before anything is read from Stripe: on a shared account the sale may be another product's.
   if (
     !(await isOurSale(
       env,
@@ -581,12 +734,16 @@ async function checkoutSession(
     ))
   )
     return OTHER_PRODUCT
+  const credit: Credit | null =
+    (discounted ? await promotionPartner(env, product, await sessionPromotions(env, product, session)) : null) ??
+    (linked ? { code: linked, promotionCode: null } : null)
+  if (!credit) return "no code"
 
   const tax = num(obj(session.total_details)?.amount_tax) ?? 0
   const sale: Sale = {
     id: paymentIntent,
     product,
-    code,
+    ...credit,
     plan: capitalize(productConfig(product)?.item || "purchase"),
     customerRef: idOf(session.customer),
     chargeId: null,

@@ -113,17 +113,19 @@ async function status(env: Env) {
     database: "ok" as const,
     windows: { daily_run_days: DAILY_RUN_DAYS, webhook_days: WEBHOOK_DAYS },
     daily_run: !swept ? "never" : within(swept, DAILY_RUN_DAYS) ? "ok" : "late",
-    webhooks: offeredProducts().map(([id]) => {
+    webhooks: offeredProducts().map(([id, p]) => {
       const heard = days.get(webhookBeat(id))
       return {
         product: id,
-        state: !env[secretName("STRIPE_WEBHOOK_SECRET", id)]
-          ? "not_configured"
-          : !heard
-            ? "never"
-            : within(heard, WEBHOOK_DAYS)
-              ? "ok"
-              : "quiet",
+        // Without the key that promotionCodes needs, a discounted sale is answered with an error.
+        state:
+          !env[secretName("STRIPE_WEBHOOK_SECRET", id)] || (p.promotionCodes && !env[secretName("STRIPE_KEY", id)])
+            ? "not_configured"
+            : !heard
+              ? "never"
+              : within(heard, WEBHOOK_DAYS)
+                ? "ok"
+                : "quiet",
       }
     }),
   }

@@ -138,7 +138,10 @@ export interface CheckoutReferral {
   sale: "subscription" | "one_time"
   /** The partner's code, from readReferral or typed by the customer. A null or invalid code adds nothing. */
   code: string | null | undefined
-  /** The product's id in the program config. Only needed when the config gives the product a stripeAccount. */
+  /**
+   * The product's id in the program config. Only needed when the config gives the product a stripeAccount. It
+   * is set on every checkout, with a code or without, so that a sale credited by a promotion code names it too.
+   */
   product?: string
 }
 
@@ -147,26 +150,25 @@ const fields = (v: unknown): Fields => (v !== null && typeof v === "object" && !
 
 /**
  * Adds the partner's code to the parameters for a Stripe Checkout Session, in the shape Stripe's libraries
- * take. Your parameters are kept and not changed in place. Without a valid code they come back unchanged.
+ * take. Your parameters are kept and not changed in place. Without a valid code or a product they come
+ * back unchanged; with a product, it is named whether or not there is a code.
  *
  *   subscription   subscription_data.metadata.referral_code, which Stripe copies onto every invoice
  *   one_time       metadata.referral_code; client_reference_id is left alone
  */
 export function checkoutReferral<P extends Fields>(r: CheckoutReferral, params: P = {} as P): P & Fields {
   const code = referralCode(r.code)
-  if (!code) return params
-  const named = r.product ? { referral_product: r.product } : {}
+  // The product is named with or without a code: a sale credited by a promotion code has no code here.
+  const added = { ...(code && { referral_code: code }), ...(r.product && { referral_product: r.product }) }
+  if (!code && !r.product) return params
   if (r.sale === "subscription") {
     const subscription = fields(params.subscription_data)
     return {
       ...params,
-      subscription_data: {
-        ...subscription,
-        metadata: { ...fields(subscription.metadata), referral_code: code, ...named },
-      },
+      subscription_data: { ...subscription, metadata: { ...fields(subscription.metadata), ...added } },
     }
   }
-  return { ...params, metadata: { ...fields(params.metadata), referral_code: code, ...named } }
+  return { ...params, metadata: { ...fields(params.metadata), ...added } }
 }
 
 /** Adds the code to a Payment Link's URL as client_reference_id. Not for a product with codeIn: "metadata". */

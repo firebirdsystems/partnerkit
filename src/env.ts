@@ -22,7 +22,8 @@ export interface Env {
    * A restricted Stripe key for a product, like STRIPE_KEY_NOTES. A subscription product needs
    * Invoices read: an invoice event doesn't name its payment, so the webhook asks Stripe which
    * payment intent paid it, to match later refunds and disputes. A product with a stripeAccount
-   * needs Subscriptions read (subscription) or Checkout Sessions read (one_time). With Charges
+   * needs Subscriptions read (subscription) or Checkout Sessions read (one_time). A product with
+   * promotionCodes needs Promotion Codes read, and Checkout Sessions read if it is one_time. With Charges
    * read, a charge's amount and refund total are read from Stripe when the events leave them unclear:
    * a subscription product should have it, or a partial dispute can take back too much.
    */

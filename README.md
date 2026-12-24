@@ -11,7 +11,8 @@ stays in your own database.
 - **A ledger from Stripe's own events.** One commission per payment that
   names a partner's code, reduced or reversed by refunds and disputes in
   whatever order they arrive. Subscriptions and one-time sales, several
-  products, several Stripe accounts.
+  products, several Stripe accounts. A partner can be credited by a Stripe
+  promotion code as well as by a link.
 - **A partner portal.** Sign-in by emailed link, referral links, each
   commission as it comes in (with no customer details), CSV export, and
   tokens for a JSON feed.

@@ -136,6 +136,74 @@ export interface Sale {
   windowAt: string
   /** Compared with the partner's emails to catch self-referral; never stored. */
   customerEmail: string | null
+  /** The promotion code that named the partner, as the customer typed it. Absent when a link did. */
+  promotionCode?: string | null
+}
+
+/**
+ * Whether the code is, or was, an active partner's. A promotion code counts only then: one that spells a
+ * disabled partner's code credits nobody, and must not take the sale from the partner whose link was followed.
+ * With `current`, a code the partner has since replaced doesn't count: the company may want its text back.
+ */
+export async function isActivePartnerCode(env: Env, code: string, current = false): Promise<boolean> {
+  const owner = await env
+    .DB!.prepare("SELECT p.status, c.disabled_at FROM codes c JOIN partners p ON p.id = c.partner_id WHERE c.code = ?")
+    .bind(code)
+    .first<{ status: string; disabled_at: string | null }>()
+  return owner?.status === "active" && !(current && owner.disabled_at !== null)
+}
+
+/** How a sale found its partner: the partner's code, and the promotion code typed if that is what named them. */
+export interface Credit {
+  code: string
+  promotionCode: string | null
+}
+
+/** Whether two codes are, or were, the same partner's. */
+export async function samePartner(env: Env, a: string, b: string): Promise<boolean> {
+  if (a === b) return true
+  const shared = await env
+    .DB!.prepare("SELECT 1 FROM codes a JOIN codes b ON b.partner_id = a.partner_id WHERE a.code = ? AND b.code = ?")
+    .bind(a, b)
+    .first()
+  return shared !== null
+}
+
+/** Remembers that a subscription's invoices go to the partner whose promotion code its first invoice carried. */
+export async function keepPromotionCredit(
+  env: Env,
+  product: Product,
+  subscription: string,
+  credit: Credit & { promotionCode: string },
+): Promise<void> {
+  await env
+    .DB!.prepare(
+      `INSERT INTO promotion_credits (product, subscription, code, promotion_code) VALUES (?, ?, ?, ?)
+       ON CONFLICT (product, subscription) DO UPDATE SET code = excluded.code, promotion_code = excluded.promotion_code`,
+    )
+    .bind(product, subscription, credit.code, credit.promotionCode)
+    .run()
+}
+
+/** Forgets a subscription's promotion code credit: its first invoice, read again, no longer carries a partner's code. */
+export async function dropPromotionCredit(env: Env, product: Product, subscription: string): Promise<void> {
+  await env
+    .DB!.prepare("DELETE FROM promotion_credits WHERE product = ? AND subscription = ?")
+    .bind(product, subscription)
+    .run()
+}
+
+/**
+ * The promotion code credit kept for a subscription, whatever has become of its partner. While they are
+ * disabled the sale is refused as any sale of theirs is, and goes to nobody else: the subscription is
+ * theirs again once they are active.
+ */
+export async function promotionCredit(env: Env, product: Product, subscription: string): Promise<Credit | null> {
+  const kept = await env
+    .DB!.prepare("SELECT code, promotion_code FROM promotion_credits WHERE product = ? AND subscription = ?")
+    .bind(product, subscription)
+    .first<{ code: string; promotion_code: string }>()
+  return kept && { code: kept.code, promotionCode: kept.promotion_code }
 }
 
 export type SaleOutcome =
@@ -240,8 +308,8 @@ export async function recordSale(env: Env, sale: Sale): Promise<SaleOutcome> {
         .prepare(
           `INSERT INTO commissions (id, product, partner_id, code, plan, customer_ref, charge_id, payment_intent,
              charged_cents, basis_cents, rate_bps, currency, earned_cents, amount_cents, paid_at, window_at,
-             window_months, payable_at, state, reversed_reason, created_at, updated_at)
-           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+             window_months, payable_at, state, reversed_reason, created_at, updated_at, promotion_code)
+           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
            ON CONFLICT (id) DO NOTHING`,
         )
         .bind(
@@ -267,6 +335,7 @@ export async function recordSale(env: Env, sale: Sale): Promise<SaleOutcome> {
           reason,
           stamp,
           stamp,
+          sale.promotionCode ?? null,
         ),
     ),
     ...payments.flatMap((p) => reconcileStatements(db, p.chargeId, p.paymentIntent)),

@@ -282,6 +282,11 @@ describe("checkProgram", () => {
       'products.widget.codeIn can only be "metadata", and only on a one_time product',
     ],
     ["a codeIn that isn't text", product({ codeIn: true }), "products.widget.codeIn can only be"],
+    [
+      "promotionCodes that isn't true or false",
+      product({ promotionCodes: "yes" }),
+      "products.widget.promotionCodes must be true or false",
+    ],
     ["an item that is a space", product({ item: " " }), "products.widget.item must be a word or two, or omitted"],
     ["an item that isn't text", product({ item: 5 }), "products.widget.item must be a word or two, or omitted"],
     ["a blank terms note", product({ termsNote: "  " }), "products.widget.termsNote must be a sentence, or omitted"],

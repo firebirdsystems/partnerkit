@@ -264,6 +264,23 @@ describe("the program status", () => {
     expect((await body(STATUS)).webhooks[1]).toEqual({ product: "harbor", state: "not_configured" })
   })
 
+  it("reports a product with promotionCodes and no Stripe key as not_configured", async () => {
+    recordHeartbeat("webhook:harbor", dayAgo(0))
+    configure({
+      ...EXAMPLE,
+      products: { ...EXAMPLE.products, harbor: { ...EXAMPLE.products.harbor!, promotionCodes: true } },
+    })
+    expect((await body(STATUS)).webhooks[1]).toEqual({ product: "harbor", state: "not_configured" })
+    env.STRIPE_KEY_HARBOR = "rk_harbor"
+    expect((await body(STATUS)).webhooks[1]).toEqual({ product: "harbor", state: "ok" })
+    configure({
+      ...EXAMPLE,
+      products: { ...EXAMPLE.products, harbor: { ...EXAMPLE.products.harbor!, promotionCodes: false } },
+    })
+    delete env.STRIPE_KEY_HARBOR
+    expect((await body(STATUS)).webhooks[1]).toEqual({ product: "harbor", state: "ok" })
+  })
+
   it("leaves out products that are unlisted or no longer in the config", async () => {
     recordHeartbeat("webhook:gone", dayAgo(0))
     configure({

@@ -14,6 +14,7 @@ const RELEASED: Record<string, string> = {
   "0001_init.sql": "2a1be98f0a1027a8bc164b17188e57b20195cbf0644272aa50769a856c6ff8ef",
   // Not released yet: it can still change, and this hash with it, until it is.
   "0002_grants.sql": "d0399a9744685dfc865e38c043deaf3593d982ebd939d3bcb58f540516b368f1",
+  "0003_promotion_codes.sql": "7819576c93db48dfe5ef346759a6732c419ac8d565c1c046f8cf05604b2cf2ec",
 }
 const DIR = path.resolve(import.meta.dirname, "../schema")
 const names = () =>

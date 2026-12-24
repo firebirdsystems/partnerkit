@@ -17,8 +17,24 @@ the template's `npm run deploy` applies it before the new code goes up.
   their sites on the portal's Account page. A change of sign-in email, and
   disabling a partner, end them as they do feed tokens. `spec/README.md` has
   the details under "Connect". Off unless you set it.
+- `promotionCodes: true` on a product credits a sale to a partner when the
+  customer pays with that partner's Stripe promotion code: one whose text is
+  the partner's code, or whose metadata has `referral_code` set to it. It
+  counts ahead of a link's code, and a subscription's later payments stay
+  with that partner once the discount has ended. It needs `STRIPE_KEY_<ID>`
+  with Promotion Codes read, and with Invoices read (subscription) or
+  Checkout Sessions read (one-time): set the key first, since a discounted
+  sale it can't read is retried, not recorded. Off unless you set it. The template's README
+  has the details under "Promotion codes".
+- `checkoutReferral` from `partnerkit/site` now sets `referral_product`
+  whenever you pass it `product`, with or without a partner's code. Before,
+  a checkout with no code named no product, so on a shared Stripe account a
+  sale credited by a promotion code could not be recorded.
 - **Database:** `schema/0002_grants.sql` adds the tables `grants` and
-  `grant_requests`. The template's `npm run deploy` applies it.
+  `grant_requests`, and `schema/0003_promotion_codes.sql` adds the column
+  `commissions.promotion_code` and the table `promotion_credits`. The template's `npm run deploy` applies
+  them. If you deploy another way, apply them before the new code: without
+  `0003`, no sale is recorded, whether or not you use promotion codes.
 - The template has an `AGENTS.md` for coding agents: what to ask, what to
   leave to you, and how to check each part. Its README has prompts to start
   one with.

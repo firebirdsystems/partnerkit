@@ -33,6 +33,15 @@ export interface ProductConfig {
    * client_reference_id. Set "metadata" if your checkout uses client_reference_id for an id of its own.
    */
   codeIn?: "metadata"
+  /**
+   * Credits a sale to a partner when the customer pays with that partner's Stripe promotion code, for partners
+   * whose audience hears a code and never follows a link. A promotion code is a partner's when its text is the
+   * partner's code ("SARAH"), or when its metadata.referral_code in Stripe is ("SARAH20" with referral_code
+   * "sarah"). It then counts ahead of a link's code, and a subscription's later payments stay with that partner.
+   * Needs STRIPE_KEY_<ID> with Promotion Codes read, and with Invoices read (subscription) or Checkout Sessions
+   * read (one_time).
+   */
+  promotionCodes?: boolean
   /** What one one_time sale is called, in lower case, like "license". Default: "purchase". */
   item?: string
   /** A sentence added to this product's terms in the portal. */
@@ -195,6 +204,8 @@ export function checkProgram(config: ProgramConfig): ProgramConfig {
     }
     if (p.codeIn !== undefined && (p.codeIn !== "metadata" || p.sale !== "one_time"))
       fail(`${at}.codeIn can only be "metadata", and only on a one_time product`)
+    if (p.promotionCodes !== undefined && typeof p.promotionCodes !== "boolean")
+      fail(`${at}.promotionCodes must be true or false`)
     if (p.item !== undefined && (typeof p.item !== "string" || !p.item.trim()))
       fail(`${at}.item must be a word or two, or omitted`)
     if (p.termsNote !== undefined && (typeof p.termsNote !== "string" || !p.termsNote.trim()))

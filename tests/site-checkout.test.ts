@@ -32,13 +32,28 @@ describe("checkoutReferral", () => {
     })
   })
 
-  it("returns the parameters untouched without a valid code", () => {
+  it("returns the parameters untouched without a valid code or a product", () => {
     const params = { mode: "subscription", subscription_data: { trial_period_days: 30 } }
     for (const code of [null, undefined, "", "a b c d"]) {
-      expect(checkoutReferral({ sale: "subscription", code, product: "club" })).toEqual({})
+      expect(checkoutReferral({ sale: "subscription", code })).toEqual({})
       expect(checkoutReferral({ sale: "one_time", code })).toEqual({})
-      expect(checkoutReferral({ sale: "subscription", code, product: "club" }, params)).toBe(params)
+      expect(checkoutReferral({ sale: "subscription", code }, params)).toBe(params)
+      expect(checkoutReferral({ sale: "one_time", code, product: "" }, params)).toBe(params)
     }
+  })
+
+  it("names the product without a code, for a sale a promotion code may credit", () => {
+    const params = { mode: "subscription", subscription_data: { trial_period_days: 30, metadata: { plan: "team" } } }
+    for (const code of [null, undefined, "", "a b c d"]) {
+      expect(checkoutReferral({ sale: "subscription", code, product: "club" }, params)).toEqual({
+        mode: "subscription",
+        subscription_data: { trial_period_days: 30, metadata: { plan: "team", referral_product: "club" } },
+      })
+      expect(checkoutReferral({ sale: "one_time", code, product: "widget" })).toEqual({
+        metadata: { referral_product: "widget" },
+      })
+    }
+    expect(params.subscription_data.metadata).toEqual({ plan: "team" })
   })
 
   it("keeps a subscription checkout's trial and metadata", () => {

@@ -35,6 +35,7 @@ describe("the schema on D1", () => {
       "partner_rates",
       "partners",
       "payouts",
+      "promotion_credits",
       "refund_failures",
       "sessions",
     ])
