@@ -6,9 +6,10 @@
 
 import { readdirSync, readFileSync } from "node:fs"
 import { join } from "node:path"
-import { describe, expect, it } from "vitest"
+import { afterEach, describe, expect, it } from "vitest"
 import pkg from "../package.json"
-import { checkProgram, secretName } from "../src/config"
+import { checkProgram, configure, program, secretName } from "../src/config"
+import { createD1 } from "./helpers/d1"
 import example from "../template/program.config"
 
 const root = join(import.meta.dirname, "..")
@@ -22,7 +23,25 @@ const jsonc = (path: string) =>
       .join("\n"),
   )
 
+const OURS = program()
+afterEach(() => void configure(OURS))
+
 describe("the starter template", () => {
+  it("runs as copied: its program page, its products' webhooks and the partner lookup", async () => {
+    const template = await import("../template/worker")
+    const origin = example.site
+    const env = { DB: createD1(), STRIPE_WEBHOOK_SECRET_NOTES: "whsec_1" }
+    const call = (path: string, init?: RequestInit) =>
+      template.default.fetch(new Request(origin + path, init), env, { waitUntil() {} })
+    const page = await call("/program")
+    expect(page.status).toBe(200)
+    expect(await page.text()).toContain("Example Notes")
+    // Unsigned, so refused; but the endpoint is there.
+    expect((await call("/webhooks/notes", { method: "POST", body: "{}" })).status).toBe(400)
+    expect((await call("/webhooks/other", { method: "POST", body: "{}" })).status).toBe(404)
+    expect(template.PartnerLookup.prototype.partner).toBeTypeOf("function")
+  })
+
   it("has an example config the package accepts", () => {
     expect(() => checkProgram(example)).not.toThrow()
   })
@@ -95,7 +114,8 @@ describe("the starter template", () => {
     }
   })
 
-  it("tells the adopter to send every Stripe event the service handles", () => {
+  // Stryker rewrites src/stripe.ts in its sandbox, so its text can't be read there.
+  it.skipIf(root.includes(".stryker-tmp"))("tells the adopter to send every Stripe event the service handles", () => {
     const handled = [...read("src/stripe.ts").matchAll(/^ +case "([a-z_.]+)":/gm)].map((m) => m[1])
     expect(handled).toContain("invoice.paid")
     const step = /7\. \*\*Connect Stripe[^]*?\n8\. /.exec(read("template/README.md"))![0]

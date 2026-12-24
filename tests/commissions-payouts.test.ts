@@ -1,4 +1,4 @@
-import { describe, expect, it } from "vitest"
+import { describe, expect, it, vi } from "vitest"
 import { minimumPayout, recordPayout, recordSale, updateCharge } from "../src/commissions"
 import { sale, setupLedger } from "./helpers/commissions-harness"
 import { allRows, rowById } from "./helpers/ledger"
@@ -99,6 +99,19 @@ describe("recordPayout", () => {
       ok: true,
       amountCents: 3000,
     })
+  })
+
+  it("doesn't call a balance below the minimum a changed one", async () => {
+    await payable("pi_1", 5000) // 1500
+    const res = await recordPayout(t.env, t.partner, "usd", "PP-1", "a@x", 1500)
+    expect(res.ok).toBe(false)
+    expect(res).not.toHaveProperty("balanceCents")
+  })
+
+  it("doesn't blame the PayPal reference when the database fails", async () => {
+    await payable("pi_1", 10000)
+    vi.spyOn(t.db, "batch").mockRejectedValue(new Error("D1_ERROR: storage operation exceeded timeout"))
+    await expect(recordPayout(t.env, t.partner, "usd", "PP-1", "a@x")).rejects.toThrow("exceeded timeout")
   })
 
   describe("a payment already sent when the balance changed", () => {

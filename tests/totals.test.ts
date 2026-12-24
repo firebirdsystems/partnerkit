@@ -165,6 +165,23 @@ describe("public totals", () => {
     ])
   })
 
+  it("are dated by the latest month in any currency, and listed by currency", async () => {
+    vi.setSystemTime(Date.UTC(2026, 6, 15))
+    for (const p of [1, 2, 3, 4, 5]) {
+      pay(p, 1_000, "usd", "2026-04-10T00:00:00.000Z")
+      pay(p, 1_000, "usd", "2026-06-10T00:00:00.000Z")
+      pay(p, 1_000, "eur", "2026-05-10T00:00:00.000Z")
+    }
+    expect(await publicTotals(h.env)).toEqual({
+      as_of: "2026-07-01T00:00:00.000Z",
+      partners_paid: 5,
+      paid_out: [
+        { currency: "eur", at_least: 5_000 },
+        { currency: "usd", at_least: 10_000 },
+      ],
+    })
+  })
+
   it("carry a payout made in December into the new year", async () => {
     vi.setSystemTime(Date.UTC(2027, 0, 2))
     for (const p of [1, 2, 3, 4, 5]) pay(p, 1_000, "usd", "2026-12-31T23:59:59.999Z")

@@ -442,3 +442,8 @@ describe("status", () => {
     ).toEqual({ s: 0, l: 0, f: 0 })
   })
 })
+
+it("answers 404 to an action there isn't", async () => {
+  const id = t.partner()
+  expect((await t.post(`/admin/partners/${id}/promote`, {})).status).toBe(404)
+})

@@ -109,6 +109,15 @@ describe("a refund report and a failed refund in the same second", () => {
     expect((await send("harbor", FAILURE)).status).toBe(500)
   })
 
+  it("asks for the event again when Stripe sends a total but no amount to compare it to", async () => {
+    env.STRIPE_KEY_HARBOR = "rk_test_1"
+    stripeSays({ ...TRUE_TOTAL, amount: undefined })
+    await sale()
+    await send("harbor", REPORT)
+    expect((await send("harbor", FAILURE)).status).toBe(500)
+    expect(charge("ch_1")).toMatchObject({ amount: 4000, refunded_at: T0 + 60 })
+  })
+
   it("asks for a refund report again too, then settles on the redelivery", async () => {
     env.STRIPE_KEY_HARBOR = "rk_test_1"
     await sale()

@@ -274,6 +274,20 @@ describe("Cadence invoices", () => {
       expect(allRows(db)).toHaveLength(0)
     })
 
+    it("fails for a retry when a page gives no id to continue from", async () => {
+      for (const data of [[], [{ payment: { payment_intent: "pi_1" } }]]) {
+        const f = vi
+          .spyOn(globalThis, "fetch")
+          .mockImplementationOnce(async () => new Response(JSON.stringify({ data, has_more: true })))
+          .mockImplementation(async () => new Response(JSON.stringify({ data: [], has_more: false })))
+        f.mockClear()
+        const inv = cbInvoice("in_1", { payment_intent: null })
+        expect((await send("cadence", evt("invoice.paid", inv))).status).toBe(500)
+        expect(f).toHaveBeenCalledTimes(1)
+      }
+      expect(allRows(db)).toHaveLength(0)
+    })
+
     it("doesn't ask when the invoice names a charge or payment intent", async () => {
       const f = reply({ data: [] })
       await paid(cbInvoice("in_1", { payment_intent: null, charge: "ch_1" }))

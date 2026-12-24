@@ -225,6 +225,19 @@ describe("recordSale", () => {
       expect(rows.reduce((n, r) => n + r.earned_cents, 0)).toBe(200)
     })
 
+    it("stores what each payment put in, and the sale's whole charge only when there is one payment", async () => {
+      const charged = async (id: string, ...payments: ReturnType<typeof pay>[]) => {
+        await recordSale(t.env, { ...settled(...payments), id, customerRef: id, chargedCents: 1200 })
+        return allRows(t.db)
+          .filter((r) => r.customer_ref === id)
+          .map((r) => r.charged_cents)
+      }
+      expect(await charged("in_a", pay(1, 700), pay(2, 500))).toEqual([700, 500])
+      // Stripe gave no amount: with several payments, whose share is whose isn't known.
+      expect(await charged("in_b", pay(3, 700), pay(4, 0))).toEqual([700, null])
+      expect(await charged("in_c", pay(5, 0))).toEqual([1200])
+    })
+
     it("counts as one sale in the totals", async () => {
       await recordSale(t.env, settled(pay(1, 500), pay(2, 500)))
       const totals = async () => (await summaryFor(t.env, t.partner, T0))[0]!

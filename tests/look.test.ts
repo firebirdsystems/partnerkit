@@ -1,7 +1,7 @@
 import { afterEach, describe, expect, it } from "vitest"
 import { checkProgram, configure, program, type LookConfig } from "../src/config"
 import { errorPage, page } from "../src/html"
-import { lookColors, readableOn } from "../src/look"
+import { isSvg, lookColors, readableOn } from "../src/look"
 
 const EXAMPLE = program()
 afterEach(() => void configure(EXAMPLE))
@@ -31,8 +31,8 @@ describe("a program with no look", () => {
 
 describe("look", () => {
   it("starts from the light colors when asked", () => {
-    expect(lookColors({ scheme: "light" })).toMatch(
-      /color-scheme: light; --bg:#ffffff;.*--accent:#b93c0a; --on-accent:#ffffff;/,
+    expect(lookColors({ scheme: "light" })).toBe(
+      ":root { color-scheme: light; --bg:#ffffff; --card:#f5f5f7; --border:#d8d8de; --text:#18181b; --muted:#5c5c68; --accent:#b93c0a; --on-accent:#ffffff; --bad:#b91c1c; }",
     )
   })
 
@@ -62,6 +62,8 @@ describe("look", () => {
     expect(readableOn("#ffd02e")).toBe("#111111")
     expect(readableOn("#000000")).toBe("#ffffff")
     expect(readableOn("#ffffff")).toBe("#111111")
+    // Just light enough, and only with its blue counted.
+    expect(readableOn("#0082ff")).toBe("#111111")
     expect(lookColors({ colors: { accent: "#1a5c3d" } })).toContain("--on-accent:#ffffff")
     expect(lookColors({ scheme: "light", colors: { accent: "#ffd02e" } })).toContain("--on-accent:#111111")
   })
@@ -91,6 +93,14 @@ describe("look", () => {
   })
 })
 
+describe("isSvg", () => {
+  it("goes by the end of the path", () => {
+    for (const url of ["https://a.example/l.svg", "https://a.example/l.SVGZ?v=1"]) expect(isSvg(url), url).toBe(true)
+    for (const url of ["https://a.example/l.svg.png", "https://a.example/l.png?from=l.svg"])
+      expect(isSvg(url), url).toBe(false)
+  })
+})
+
 describe("checkProgram on look", () => {
   const check = (look: unknown) => () => checkProgram({ ...EXAMPLE, look: look as LookConfig })
 
@@ -113,6 +123,8 @@ describe("checkProgram on look", () => {
     ["a color by name", { colors: { accent: "green" } }, 'look.colors.accent must be a color like "#1a5c3d"'],
     ["a short color", { colors: { accent: "#fff" } }, "look.colors.accent must be a color"],
     ["a color with more after it", { colors: { text: "#ffffff;}" } }, "look.colors.text must be a color"],
+    ["a color with more before it", { colors: { text: "red;#ffffff" } }, "look.colors.text must be a color"],
+    ["a color in a list", { colors: { text: ["#ffffff"] } }, "look.colors.text must be a color"],
     ["a color over two lines", { colors: { text: "#ffffff\n" } }, "look.colors.text must be a color"],
     ["an http logo", { logo: "http://a.example/l.png" }, "look.logo must be an https URL"],
     ["a logo path", { logo: "/l.png" }, "look.logo must be an https URL"],

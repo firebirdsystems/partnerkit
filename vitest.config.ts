@@ -11,6 +11,9 @@ export default defineConfig({
   },
   resolve: {
     alias: {
+      // The template and the example import the package by name, as an install would.
+      "partnerkit/site": fileURLToPath(new URL("./src/site.ts", import.meta.url)),
+      partnerkit: fileURLToPath(new URL("./src/index.ts", import.meta.url)),
       // The Workers runtime module, which Node can't load.
       "cloudflare:workers": fileURLToPath(new URL("./tests/helpers/cloudflare-workers.ts", import.meta.url)),
     },

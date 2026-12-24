@@ -402,3 +402,28 @@ describe("reversed page", () => {
     )
   })
 })
+
+describe("the admin's tables", () => {
+  it("have a heading for every column", async () => {
+    const id = t.partner()
+    t.partner({ name: "Pat", email: "pat@example.com", status: "pending", approved_at: null })
+    t.db.raw.prepare("INSERT INTO codes (code, partner_id, created_at) VALUES ('sarah', ?, '2026-01-02')").run(id)
+    t.db.raw
+      .prepare("INSERT INTO payouts VALUES ('po_1', ?, 3000, 'usd', 'PP-1', '2026-01-03T00:00:00.000Z', 'admin')")
+      .run(id)
+    insertCommission(t.db, { id: "c1", partner_id: id, state: "payable" })
+    insertCommission(t.db, { id: "c2", partner_id: id, state: "reversed", reversed_reason: "refund" })
+    let tables = 0
+    for (const path of ["/admin", `/admin/partners/${id}`, "/admin/payouts", "/admin/reversed"]) {
+      const { status, html } = await t.get(path)
+      expect(status, path).toBe(200)
+      for (const [table] of html.matchAll(/<table[^]*?<\/table>/g)) {
+        tables++
+        const [head, row] = table.split("<tbody>") as [string, string]
+        const cells = row.split("</tr>")[0]!.match(/<td/g)!.length
+        expect(head.match(/<th[ >]/g), `${path}: ${head}`).toHaveLength(cells)
+      }
+    }
+    expect(tables).toBe(8)
+  })
+})

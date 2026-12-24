@@ -286,6 +286,17 @@ describe("a program with its own products", () => {
     expect(allRows(db)).toHaveLength(2)
   })
 
+  it("records a resent payment once the config's months cover it", async () => {
+    const terms = (months: number) => acme({ club: { ...CLUB, terms: { rateBps: 1500, months, holdDays: 30 } } })
+    configure(terms(2))
+    await deliver(env, "club", event("invoice.paid", invoice("in_1", T0), T0), "whsec_c")
+    const late = event("invoice.paid", invoice("in_4", T0 + 93 * DAY), T0 + 93 * DAY)
+    expect((await deliver(env, "club", late, "whsec_c")).body.outcome).toBe("outside_window")
+    configure(terms(12))
+    expect((await deliver(env, "club", late, "whsec_c")).body).toEqual({ received: true, outcome: "recorded" })
+    expect(allRows(db).map((r) => r.id)).toEqual(["in_1", "in_4"])
+  })
+
   describe("an unlisted product", () => {
     const refund = (amount: number) =>
       event("charge.refunded", { id: "ch_1", payment_intent: "pi_w1", amount: 5400, amount_refunded: amount }, T0 + DAY)
