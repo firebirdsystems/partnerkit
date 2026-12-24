@@ -734,6 +734,26 @@ describe("ending a grant", () => {
     expect(html).toMatch(/only after you approve it from an email we send you\.<\/p>\n<p class="muted">None\.<\/p>/)
   })
 
+  it("links to each allowed site that isn't connected, naming this program", async () => {
+    const cookie = await h.signIn()
+    const start = `<a href="${SITE}/connect/start?program=partners.works.example">Connect partnerkit.example</a>`
+    // Connected already: nothing to start.
+    expect(await (await h.call("/portal/account", { cookie })).text()).not.toContain("/connect/start")
+    await signed("DELETE", GRANTS, { grant: GRANT })
+    const html = await (await h.call("/portal/account", { cookie })).text()
+    expect(html).toContain(`<p class="muted">None.</p>\n<p>${start}</p>`)
+    expect(html).toContain(
+      "It shows what you earn here beside your other programs. Sign in there as sarah@example.com,",
+    )
+
+    configure({ ...EXAMPLE, connect: [SITE, "https://elsewhere.example"] })
+    const two = await (await h.call("/portal/account", { cookie })).text()
+    expect(two).toContain(
+      `${start} · <a href="https://elsewhere.example/connect/start?program=partners.works.example">Connect elsewhere.example</a>`,
+    )
+    expect(two).toContain("Each shows what you earn here")
+  })
+
   it("leaves the Account page as it was in a program that allows no site", async () => {
     const cookie = await h.signIn()
     await signed("DELETE", GRANTS, { grant: GRANT })

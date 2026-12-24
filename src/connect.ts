@@ -9,6 +9,9 @@
  *   POST   /portal/connect/:token   Approves
  *   POST   /portal/connect/revoke   A signed-in partner disconnects a site (routed by portal.ts)
  *
+ * The portal's Account page also links a signed-in partner to <site>/connect/start?program=<this
+ * program's hostname>, so they can start there with the program already chosen.
+ *
  * A site's requests are signed (signed.ts). Its word that someone holds an email address is
  * enough to send that address one email, and never enough to read anything: the partner's click
  * on the program's own email is what approves. An approved grant reads /feed/v1/summary (feed.ts)
@@ -27,6 +30,12 @@ import { newToken, sha256Hex } from "./tokens"
 export const CONNECT_PATH = "/connect/v1/grants"
 /** Where a partner goes back to on the site, after approving. */
 export const RETURN_PATH = "/connect/return"
+/** Where a partner starts on the site, from the portal: ?program= names this program's hostname. */
+export const START_PATH = "/connect/start"
+
+/** A site's page for connecting the program at `origin`. */
+export const startUrl = (site: string, origin: string) =>
+  `${site}${START_PATH}?program=${encodeURIComponent(new URL(origin).host)}`
 
 /** How long an approval link works, and how long an approval email counts towards ASKS_PER_DAY. */
 export const APPROVAL_TTL_MS = DAY_MS
@@ -216,8 +225,18 @@ export async function approve(env: Env, token: string): Promise<Response> {
   )
 }
 
-/** The Account page's list of the sites a partner has connected. Empty in a program that allows none. */
-export async function connectedSites(env: Env, partnerId: number): Promise<string> {
+/**
+ * The Account page's section on connected sites: those the partner has connected, and a link to
+ * start at each allowed site they haven't. Empty in a program that allows none.
+ *
+ * The link only takes the partner to the site, with this program named. It approves nothing: the
+ * site still asks by the address they sign in with there, and the email is still what approves.
+ */
+export async function connectSection(
+  env: Env,
+  origin: string,
+  partner: { id: number; email: string },
+): Promise<string> {
   const sites = connectSites()
   if (sites.length === 0) return ""
   const { results } = await env
@@ -225,7 +244,7 @@ export async function connectedSites(env: Env, partnerId: number): Promise<strin
       `SELECT substr(id_hash, 1, 16) AS ref, site, approved_at, last_used_at FROM grants
        WHERE partner_id = ? AND site IN (SELECT value FROM json_each(?)) ORDER BY approved_at, id_hash`,
     )
-    .bind(partnerId, JSON.stringify(sites))
+    .bind(partner.id, JSON.stringify(sites))
     .all<{ ref: string; site: string; approved_at: string; last_used_at: string | null }>()
   const list = results.length
     ? `<table><thead><tr><th>Site</th><th>Connected</th><th>Last read</th><th></th></tr></thead><tbody>
@@ -239,9 +258,15 @@ ${results
   .join("\n")}
 </tbody></table>`
     : `<p class="muted">None.</p>`
+  const open = sites.filter((site) => !results.some((g) => g.site === site))
+  const start = open.length
+    ? `<p>${open.map((site) => `<a href="${esc(startUrl(site, origin))}">Connect ${esc(host(site))}</a>`).join(" · ")}</p>
+<p class="muted">${open.length === 1 ? "It shows" : "Each shows"} what you earn here beside your other programs. Sign in there as ${esc(partner.email)}, the address this account uses, and ask to connect. We then email you a link to approve it.</p>`
+    : ""
   return `<h2>Connected sites</h2>
 <p class="muted">Sites you have let show your earnings here. A site reads your totals and nothing else, and only after you approve it from an email we send you.</p>
-${list}`
+${list}
+${start}`
 }
 
 /** Ends one of the partner's grants, identified by a prefix of its stored hash. False if there was none. */

@@ -7,9 +7,11 @@ import {
   monthStart,
   payoutsFor,
   productSummaries,
+  referralDetail,
   referralsFor,
   revokeAccess,
   sendLoginLink,
+  summaryFor,
   termsFor,
 } from "../src/partner-data"
 import { createD1 } from "./helpers/d1"
@@ -61,7 +63,15 @@ describe("productSummaries", () => {
     const result = await productSummaries(env, 1, at(1))
     const zero = { referrals: 0, paid_sales: 0, earned: 0, paid_out: 0 }
     expect(result[0]!.rows).toEqual([
-      { product: "cadence", currency: "usd", lifetime: zero, month: zero, held: 0, payable: 0 },
+      {
+        product: "cadence",
+        currency: "usd",
+        lifetime: zero,
+        month: zero,
+        held: 0,
+        payable: 0,
+        renewals: { lifetime: 0, month: 0 },
+      },
     ])
   })
 
@@ -72,6 +82,202 @@ describe("productSummaries", () => {
       ["harbor", "eur", 0, 500],
       ["harbor", "usd", 3000, 0],
     ])
+  })
+})
+
+describe("renewals", () => {
+  const sub = (id: string, d: number, over: Record<string, string | number | null> = {}) =>
+    insertCommission(db, {
+      id,
+      product: "cadence",
+      customer_ref: "cus_1",
+      basis_cents: 5000,
+      rate_bps: 2000,
+      earned_cents: 1000,
+      amount_cents: 1000,
+      paid_at: at(d),
+      state: "payable",
+      ...over,
+    })
+  const renewals = async (since = at(1)) => (await summaryFor(env, 1, since))[0]!.renewals
+
+  it("counts a customer's payments after their first, and not the first", async () => {
+    sub("in_1", 2)
+    sub("in_2", 12)
+    sub("in_3", 22)
+    sub("in_9", 5, { customer_ref: "cus_2" })
+    const [row] = await summaryFor(env, 1, at(10))
+    expect(row!.lifetime.earned).toBe(4000)
+    expect(row!.renewals).toEqual({ lifetime: 2000, month: 2000 })
+    // What is left came from new customers: none of it this month.
+    expect(row!.month.earned - row!.renewals.month).toBe(0)
+  })
+
+  it("keeps an invoice's several payments together", async () => {
+    sub("in_1", 2, { amount_cents: 600 })
+    sub("in_1:pay:2", 2, { amount_cents: 400 })
+    sub("in_2", 12)
+    expect(await renewals()).toEqual({ lifetime: 1000, month: 1000 })
+  })
+
+  it("counts from the first sale that wasn't reversed, and leaves out a reversed renewal", async () => {
+    sub("in_1", 2, { state: "reversed", reversed_reason: "refund", amount_cents: 0 })
+    sub("in_2", 12)
+    sub("in_3", 22)
+    sub("in_4", 23, { state: "reversed", reversed_reason: "refund", amount_cents: 0 })
+    expect(await renewals()).toEqual({ lifetime: 1000, month: 1000 })
+  })
+
+  it("puts a clawback with the payment it took from, whenever it was made", async () => {
+    sub("in_1", 2, { state: "paid" })
+    sub("in_2", 12, { state: "paid" })
+    // The first payment's refund came after the renewal, and the renewal's the month after.
+    sub("in_1:adj:1", 20, { parent_id: "in_1", plan: "Refund", amount_cents: -400, earned_cents: -400 })
+    sub("in_2:adj:1", 40, { parent_id: "in_2", plan: "Refund", amount_cents: -300, earned_cents: -300 })
+    expect(await renewals(at(32))).toEqual({ lifetime: 700, month: -300 })
+    const [row] = await summaryFor(env, 1, at(32))
+    expect(row!.lifetime.earned - row!.renewals.lifetime).toBe(600)
+  })
+
+  it("counts one of two sales paid in the same second as the first, and the other as a renewal", async () => {
+    sub("in_1", 2)
+    sub("in_2", 2, { amount_cents: 300, earned_cents: 300 })
+    expect(await renewals()).toEqual({ lifetime: 300, month: 300 })
+  })
+
+  it("keeps a clawback with its part of an invoice that several payments settled", async () => {
+    sub("in_1", 2)
+    sub("in_2", 12, { state: "paid", amount_cents: 600, earned_cents: 600 })
+    sub("in_2:pay:2", 12, { state: "paid", amount_cents: 400, earned_cents: 400 })
+    sub("in_2:pay:2:adj:1", 14, { parent_id: "in_2:pay:2", plan: "Refund", amount_cents: -100, earned_cents: -100 })
+    expect(await renewals()).toEqual({ lifetime: 900, month: 900 })
+    expect((await summaryFor(env, 1, at(1)))[0]!.lifetime).toMatchObject({ referrals: 1, paid_sales: 2, earned: 1900 })
+  })
+
+  it("still tells a first payment from a renewal when every payment was clawed back", async () => {
+    sub("in_1", 2, { state: "paid" })
+    sub("in_2", 12, { state: "paid" })
+    sub("in_1:adj:1", 40, { parent_id: "in_1", plan: "Refund", amount_cents: -1000, earned_cents: -1000 })
+    sub("in_2:adj:1", 40, { parent_id: "in_2", plan: "Refund", amount_cents: -1000, earned_cents: -1000 })
+    const [row] = await summaryFor(env, 1, at(32))
+    expect(row!.lifetime.earned).toBe(0)
+    expect(row!.month.earned).toBe(-2000)
+    expect(row!.renewals).toEqual({ lifetime: 0, month: -1000 })
+  })
+
+  it("doesn't take a sale reversed before it earned for the first, even once the next is clawed back", async () => {
+    sub("in_1", 2, { state: "reversed", reversed_reason: "refund", amount_cents: 0 })
+    sub("in_2", 12, { state: "paid" })
+    expect(await renewals()).toEqual({ lifetime: 0, month: 0 })
+    sub("in_2:adj:1", 40, { parent_id: "in_2", plan: "Refund", amount_cents: -1000, earned_cents: -1000 })
+    expect(await renewals(at(32))).toEqual({ lifetime: 0, month: 0 })
+  })
+
+  it("doesn't take a reversed sale for the first because a payout difference hangs off it", async () => {
+    sub("in_1", 2, { state: "reversed", reversed_reason: "refund", amount_cents: 0 })
+    sub("in_1:adj:1", 5, { parent_id: "in_1", plan: "Payout difference", state: "paid", amount_cents: 500 })
+    sub("in_1:adj:2", 5, { parent_id: "in_1", plan: "Payout difference", amount_cents: -500 })
+    sub("in_2", 12)
+    const [row] = await summaryFor(env, 1, at(1))
+    expect(row!.lifetime).toMatchObject({ referrals: 1, earned: 1000 })
+    expect(row!.renewals).toEqual({ lifetime: 0, month: 0 })
+  })
+
+  it("keeps a renewal one when the first payment is clawed back later", async () => {
+    sub("in_1", 2, { state: "paid" })
+    sub("in_2", 12, { state: "paid" })
+    const before = await renewals()
+    sub("in_1:adj:1", 40, { parent_id: "in_1", plan: "Refund", amount_cents: -1000, earned_cents: -1000 })
+    expect(before).toEqual({ lifetime: 1000, month: 1000 })
+    expect(await renewals(at(32))).toEqual({ lifetime: 1000, month: 0 })
+  })
+
+  it("counts each product and currency by itself, as referrals are", async () => {
+    sub("in_1", 2)
+    sub("in_2", 12, { currency: "eur" })
+    sub("pi_1", 13, { product: "harbor" })
+    expect((await summaryFor(env, 1, at(1))).map((r) => r.renewals.lifetime)).toEqual([0, 0, 0])
+  })
+
+  it("treats a sale with no customer as new", async () => {
+    sub("in_1", 2, { customer_ref: null })
+    sub("in_2", 12, { customer_ref: null })
+    expect(await renewals()).toEqual({ lifetime: 0, month: 0 })
+  })
+
+  it("leaves out self-referrals and other partners", async () => {
+    sub("in_1", 2)
+    sub("in_2", 12, { state: "reversed", reversed_reason: "self_referral" })
+    sub("in_3", 13, { partner_id: 2, customer_ref: "cus_1" })
+    expect(await renewals()).toEqual({ lifetime: 0, month: 0 })
+  })
+})
+
+describe("referralDetail", () => {
+  const publicId = (id: string) =>
+    `c_${(db.raw.prepare("SELECT public_id FROM commissions WHERE id = ?").get(id) as { public_id: string }).public_id}`
+
+  beforeEach(() => {
+    payout("po_1", 1, at(20), 3000)
+    insertCommission(db, {
+      id: "pi_1",
+      customer_ref: "cus_1",
+      charge_id: "ch_1",
+      charged_cents: 12000,
+      window_months: 12,
+      state: "paid",
+      payout_id: "po_1",
+      paid_at: at(2),
+    })
+    insertCommission(db, {
+      id: "pi_1:adj:2",
+      parent_id: "pi_1",
+      plan: "Reinstated",
+      amount_cents: 500,
+      paid_at: at(25),
+    })
+    insertCommission(db, { id: "pi_1:adj:1", parent_id: "pi_1", plan: "Refund", amount_cents: -1500, paid_at: at(22) })
+    insertCommission(db, { id: "pi_2", paid_at: at(3) })
+  })
+
+  it("gives how the sale was worked out, and its adjustments oldest first", async () => {
+    const detail = await referralDetail(env, 1, publicId("pi_1"))
+    expect(detail).toMatchObject({
+      id: publicId("pi_1"),
+      basis_cents: 10000,
+      rate_bps: 3000,
+      earned_cents: 3000,
+      amount_cents: 3000,
+      window_months: 12,
+      state: "paid",
+      payout_id: "po_1",
+      payout_at: at(20),
+    })
+    expect(detail!.adjustments.map((a) => [a.plan, a.amount_cents])).toEqual([
+      ["Refund", -1500],
+      ["Reinstated", 500],
+    ])
+  })
+
+  it("gives the sale when asked for one of its adjustments", async () => {
+    const detail = await referralDetail(env, 1, publicId("pi_1:adj:1"))
+    expect(detail!.id).toBe(publicId("pi_1"))
+    expect(detail!.adjustments).toHaveLength(2)
+  })
+
+  it("carries no customer, charge or internal id", async () => {
+    const text = JSON.stringify(await referralDetail(env, 1, publicId("pi_1")))
+    expect(text).not.toMatch(/cus_1|ch_1|pi_1|12000/)
+  })
+
+  it("is null for another partner's sale, and for an id there is none of", async () => {
+    expect(await referralDetail(env, 2, publicId("pi_1"))).toBeNull()
+    expect(await referralDetail(env, 1, "c_0000000000000000")).toBeNull()
+    expect(await referralDetail(env, 1, "pi_1")).toBeNull()
+  })
+
+  it("has no payout time or adjustments for a sale without them", async () => {
+    expect(await referralDetail(env, 1, publicId("pi_2"))).toMatchObject({ payout_at: null, adjustments: [] })
   })
 })
 

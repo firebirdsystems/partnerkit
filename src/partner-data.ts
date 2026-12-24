@@ -96,6 +96,20 @@ export interface ProductSummary {
   month: Totals
   held: number
   payable: number
+  /**
+   * The part of `earned` that came from renewals: a customer's payments after their first sale
+   * that wasn't reversed. The rest came from new customers. A refund counts with the payment it took from.
+   */
+  renewals: { lifetime: number; month: number }
+}
+
+/**
+ * SQL for the sale a commission row `c` belongs to. An adjustment belongs to the sale it adjusts, and
+ * an invoice settled by several payments, which has a row for each (see recordSale), is one sale.
+ */
+const saleOf = (c: string) => {
+  const row = `coalesce(${c}.parent_id, ${c}.id)`
+  return `CASE WHEN instr(${row}, ':pay:') > 0 THEN substr(${row}, 1, instr(${row}, ':pay:') - 1) ELSE ${row} END`
 }
 
 /**
@@ -107,9 +121,9 @@ export async function summaryFor(env: Env, partnerId: number, monthStart: string
     .DB!.prepare(
       `WITH m AS (
          SELECT c.*, po.paid_at AS payout_at,
-           -- An invoice settled by several payments has a row for each (see
-           -- recordSale), which are one sale.
-           CASE WHEN instr(c.id, ':pay:') > 0 THEN substr(c.id, 1, instr(c.id, ':pay:') - 1) ELSE c.id END AS sale,
+           ${saleOf("c")} AS sale,
+           -- When that sale was paid. An adjustment has its own, later, paid_at.
+           coalesce(r.paid_at, c.paid_at) AS sale_at,
            -- A sale that stood: not reversed, and not refunded in full after it
            -- was paid out (that reversal is a separate adjustment row, so the
            -- sale's net is its amount plus its adjustments). A sale that earned
@@ -118,6 +132,7 @@ export async function summaryFor(env: Env, partnerId: number, monthStart: string
              AND (c.earned_cents = 0 OR c.amount_cents + coalesce(
              (SELECT SUM(a.amount_cents) FROM commissions a WHERE a.parent_id = c.id AND a.state <> 'reversed'), 0) > 0) AS stood
          FROM commissions c LEFT JOIN payouts po ON po.id = c.payout_id
+           LEFT JOIN commissions r ON r.id = c.parent_id
          WHERE c.partner_id = ?1 AND c.reversed_reason IS NOT 'self_referral'
        ),
        firsts AS (
@@ -125,6 +140,16 @@ export async function summaryFor(env: Env, partnerId: number, monthStart: string
          -- full (or lost to a dispute) isn't a paying customer.
          SELECT product, currency, MIN(paid_at) AS first FROM m WHERE stood
          GROUP BY product, currency, coalesce(customer_ref, sale)
+       ),
+       marked AS (
+         -- A renewal is a row of any sale after the customer's first that wasn't reversed.
+         -- A sale paid out is never reversed (a clawback is a row of its own), so what a
+         -- past month showed as new or renewed doesn't change when one is taken back later.
+         -- Two sales can be paid in the same second: the sale's id settles which was first.
+         -- Only sales are looked at: a payout difference can hang off a reversed one.
+         SELECT m.*, sale_at || ' ' || sale > MIN(CASE WHEN parent_id IS NULL AND state <> 'reversed' THEN sale_at || ' ' || sale END)
+           OVER (PARTITION BY product, currency, coalesce(customer_ref, sale)) AS renewal
+         FROM m
        )
        SELECT product, currency,
          (SELECT COUNT(*) FROM firsts f WHERE f.product = m.product AND f.currency = m.currency) AS referrals,
@@ -136,8 +161,10 @@ export async function summaryFor(env: Env, partnerId: number, monthStart: string
          SUM(CASE WHEN state = 'paid' THEN amount_cents ELSE 0 END) AS paid_out,
          SUM(CASE WHEN state = 'paid' AND payout_at >= ?2 THEN amount_cents ELSE 0 END) AS paid_out_month,
          SUM(CASE WHEN state = 'held' THEN amount_cents ELSE 0 END) AS held,
-         SUM(CASE WHEN state = 'payable' THEN amount_cents ELSE 0 END) AS payable
-       FROM m GROUP BY product, currency ORDER BY product, currency`,
+         SUM(CASE WHEN state = 'payable' THEN amount_cents ELSE 0 END) AS payable,
+         SUM(CASE WHEN state <> 'reversed' AND renewal THEN amount_cents ELSE 0 END) AS renewals,
+         SUM(CASE WHEN state <> 'reversed' AND renewal AND paid_at >= ?2 THEN amount_cents ELSE 0 END) AS renewals_month
+       FROM marked m GROUP BY product, currency ORDER BY product, currency`,
     )
     .bind(partnerId, monthStart)
     .all<Record<string, number> & { product: Product; currency: string }>()
@@ -153,6 +180,7 @@ export async function summaryFor(env: Env, partnerId: number, monthStart: string
     },
     held: r.held,
     payable: r.payable,
+    renewals: { lifetime: r.renewals, month: r.renewals_month },
   }))
 }
 
@@ -179,7 +207,17 @@ export async function productSummaries(
         terms: termsOf(id, p, own),
         rows: rows.length
           ? rows
-          : [{ product: id, currency: "usd", lifetime: emptyTotals(), month: emptyTotals(), held: 0, payable: 0 }],
+          : [
+              {
+                product: id,
+                currency: "usd",
+                lifetime: emptyTotals(),
+                month: emptyTotals(),
+                held: 0,
+                payable: 0,
+                renewals: { lifetime: 0, month: 0 },
+              },
+            ],
       },
     ]
   })
@@ -287,6 +325,66 @@ export async function payoutsFor(
     .bind(...binds)
     .all<Payout>()
   return results
+}
+
+/** A sale as the partner sees it worked out, with the rows that adjusted it since. */
+export interface ReferralDetail extends Referral {
+  /** What the customer paid towards the sale, after any discount and before tax. */
+  basis_cents: number
+  /** The partner's rate when the sale was recorded. */
+  rate_bps: number
+  /** The commission as first recorded: the rate's share of the basis, or see `invoice`. */
+  earned_cents: number
+  /**
+   * The whole invoice, when several payments settled it and this sale is one of them; otherwise null.
+   * The rate is applied, and rounded, once on the whole, and the payments share the result.
+   */
+  invoice: { payments: number; basis_cents: number; earned_cents: number } | null
+  /** The window, in months, the sale was recorded under. Null: no limit. */
+  window_months: number | null
+  /** When its payout was sent, if it is in one. */
+  payout_at: string | null
+  /** Rows that took some back, or returned it, after the sale was paid out. Oldest first. */
+  adjustments: Referral[]
+}
+
+/**
+ * One of the partner's sales by the id the portal and the feed give it ("c_..."), or null. The id
+ * of an adjustment gives the sale it adjusts, so a link from either row leads to the whole account.
+ */
+export async function referralDetail(env: Env, partnerId: number, id: string): Promise<ReferralDetail | null> {
+  const db = env.DB!
+  // The sale's own id stays in the query: only the public one leaves it.
+  const sale = `(SELECT coalesce(parent_id, id) FROM commissions WHERE partner_id = ?1 AND 'c_' || public_id = ?2)`
+  type Whole = NonNullable<ReferralDetail["invoice"]>
+  const [{ results: found }, { results: adjustments }, { results: whole }] = await db.batch<
+    ReferralDetail | Referral | Whole
+  >([
+    db
+      .prepare(
+        `SELECT ${REFERRAL_COLUMNS}, basis_cents, rate_bps, earned_cents, window_months,
+           (SELECT po.paid_at FROM payouts po WHERE po.id = commissions.payout_id) AS payout_at
+         FROM commissions WHERE partner_id = ?1 AND id = ${sale}`,
+      )
+      .bind(partnerId, id),
+    db
+      .prepare(
+        `SELECT ${REFERRAL_COLUMNS} FROM commissions WHERE partner_id = ?1 AND parent_id = ${sale}
+         ORDER BY paid_at, public_id`,
+      )
+      .bind(partnerId, id),
+    db
+      .prepare(
+        `SELECT COUNT(*) AS payments, SUM(c.basis_cents) AS basis_cents, SUM(c.earned_cents) AS earned_cents
+         FROM commissions c WHERE c.partner_id = ?1 AND c.parent_id IS NULL AND ${saleOf("c")} =
+           (SELECT ${saleOf("o")} FROM commissions o WHERE o.partner_id = ?1 AND 'c_' || o.public_id = ?2)`,
+      )
+      .bind(partnerId, id),
+  ])
+  const row = found[0] as ReferralDetail | undefined
+  if (!row) return null
+  const invoice = whole[0] as Whole
+  return { ...row, invoice: invoice.payments > 1 ? invoice : null, adjustments: adjustments as Referral[] }
 }
 
 /** The partner's live code. The codes_one_live_per_partner index allows only one. */

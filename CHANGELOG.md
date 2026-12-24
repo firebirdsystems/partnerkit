@@ -17,6 +17,21 @@ the template's `npm run deploy` applies it before the new code goes up.
   their sites on the portal's Account page. A change of sign-in email, and
   disabling a partner, end them as they do feed tokens. `spec/README.md` has
   the details under "Connect". Off unless you set it.
+- With `connect` set, the portal's Account page links a partner to each
+  allowed site they haven't connected, at
+  `<the site>/connect/start?program=<your program's hostname>`, so they can
+  start from your portal with your program already chosen. The link approves
+  nothing: the email your program sends still does.
+- Each row of the portal's Referrals page has a Details link to how that
+  commission was worked out: what the customer paid after any discount and
+  before tax, the partner's rate when it was recorded, the commission, each
+  refund, dispute or other adjustment since, and what it earns now. For an
+  invoice settled by several payments, it shows the commission on the whole
+  invoice and this payment's share of it. It names
+  no customer, and leaves out the tax they paid.
+- The portal's Overview says how much of what a subscription earned came
+  from new customers and how much from renewals, this month and in all. A
+  renewal is a customer's payment after their first. The feed is unchanged.
 - `promotionCodes: true` on a product credits a sale to a partner when the
   customer pays with that partner's Stripe promotion code: one whose text is
   the partner's code, or whose metadata has `referral_code` set to it. It

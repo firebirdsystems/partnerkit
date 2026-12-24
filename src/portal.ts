@@ -9,6 +9,7 @@
  *   GET  /portal                    Overview: this month and lifetime, per product
  *   GET  /portal/links              Code, links, a blurb per product, the terms
  *   GET  /portal/referrals[.csv]    One row per commission, no customer identities
+ *   GET  /portal/referrals/:id      How one commission was worked out
  *   GET  /portal/payouts[.csv]
  *   GET  /portal/account            Name, emails, feed tokens
  *   POST /portal/account
@@ -24,7 +25,7 @@
 
 import { accountChangedEmail, confirmEmailEmail, loginLinkEmail, sendEmail } from "./email"
 import { program, programName, cookieDays, offeredProducts, productConfig, productName, programPath } from "./config"
-import { approvalPage, approve, connectedSites, disconnect } from "./connect"
+import { approvalPage, approve, connectSection, disconnect } from "./connect"
 import { isUniqueViolation } from "./d1"
 import { siteUrl, type Env, type ExecutionContext } from "./env"
 import { underRateLimit, runAfterResponse, clientIp, json, readForm } from "./http"
@@ -40,12 +41,15 @@ import {
   liveSession,
   payoutsFor,
   productSummaries,
+  referralDetail,
   referralsFor,
   revokeAccess,
   sendLoginLink,
   termsFor,
+  type ProductSummary,
   type SessionPartner,
   type Referral,
+  type ReferralDetail,
   type Terms,
 } from "./partner-data"
 
@@ -53,6 +57,7 @@ const COOKIE = "__Host-partner_session"
 const TOKEN = new RegExp(`^${TOKEN_PATTERN}$`)
 const LINK_PATH = new RegExp(`^/portal/login/(${TOKEN_PATTERN})$`)
 const CONNECT_PATH = new RegExp(`^/portal/connect/(${TOKEN_PATTERN})$`)
+const REFERRAL_PATH = /^\/portal\/referrals\/(c_[0-9a-f]{16})$/
 const LOGIN_LINK_TTL = 15 * MINUTE_MS
 /** Minimum gap between sign-in emails. Under LOGIN_LINK_TTL, so a working link is always in the inbox. */
 const SIGN_IN_EMAIL_GAP = 5 * MINUTE_MS
@@ -146,12 +151,14 @@ export async function handlePortal(req: Request, env: Env, ctx: ExecutionContext
     if (path === "/portal/links") return linksPage(env, partner)
     if (path === "/portal/referrals") return referralsPage(env, partner, url)
     if (path === "/portal/referrals.csv") return referralsCsv(env, partner, url)
+    const referral = REFERRAL_PATH.exec(path)?.[1]
+    if (referral) return referralPage(env, partner, referral)
     if (path === "/portal/payouts") return payoutsPage(env, partner)
     if (path === "/portal/payouts.csv") return payoutsCsv(env, partner, url)
-    if (path === "/portal/account") return accountPage(env, partner, flash)
+    if (path === "/portal/account") return accountPage(env, url.origin, partner, flash)
   } else {
     if (path === "/portal/account") return saveAccount(env, ctx, url.origin, partner, field)
-    if (path === "/portal/feed-token") return newFeedToken(env, partner, field("label"))
+    if (path === "/portal/feed-token") return newFeedToken(env, url.origin, partner, field("label"))
     if (path === "/portal/feed-token/revoke") return revokeFeedToken(env, partner, field("ref"))
     if (path === "/portal/connect/revoke")
       return (await disconnect(env, partner.id, field("ref")))
@@ -362,10 +369,29 @@ export function commonTerms(currencies: string[]): string[] {
   ]
 }
 
+/**
+ * Two rows under Earned, saying how much of it came from new customers and how much from renewals.
+ * For a subscription, and for any product that has earned on a customer's later payment.
+ */
+function earnedSplit(t: Terms, s: ProductSummary): string[][] {
+  const subscription = productConfig(t.product)?.sale === "subscription"
+  if (!subscription && s.renewals.lifetime === 0 && s.renewals.month === 0) return []
+  const part = (label: string, of: (period: "month" | "lifetime") => number) => [
+    `<span class="muted">${label}</span>`,
+    money(of("month"), s.currency),
+    money(of("lifetime"), s.currency),
+  ]
+  return [
+    part("from new customers", (period) => s[period].earned - s.renewals[period]),
+    part("from renewals", (period) => s.renewals[period]),
+  ]
+}
+
 async function overview(env: Env, partner: SessionPartner, flash: string): Promise<Response> {
   const month = monthStart()
   const products = await productSummaries(env, partner.id, month)
   const monthName = new Date(month).toLocaleString("en-US", { month: "long", year: "numeric", timeZone: "UTC" })
+  const split = products.some(({ terms, rows }) => rows.some((s) => earnedSplit(terms, s).length > 0))
   const cards = products.map(
     ({
       terms: t,
@@ -380,6 +406,7 @@ ${rows
           ["Referrals", String(s.month.referrals), String(s.lifetime.referrals)],
           ["Paid sales", String(s.month.paid_sales), String(s.lifetime.paid_sales)],
           ["Earned", money(s.month.earned, s.currency), money(s.lifetime.earned, s.currency)],
+          ...earnedSplit(t, s),
           ["Paid out", money(s.month.paid_out, s.currency), money(s.lifetime.paid_out, s.currency)],
         ],
         [1, 2],
@@ -393,7 +420,7 @@ ${rows
     `${flash}
 <h1>Hi, ${esc(partner.name)}</h1>
 <div class="cards">${cards.join("")}</div>
-<p class="muted">Referrals are new paying customers. Earned is after refunds. Held commissions become payable when their hold ends (see <a href="/portal/links">Your links</a>).</p>
+<p class="muted">Referrals are new paying customers. Earned is after refunds${split ? ", and renewals are a customer's payments after their first" : ""}. Held commissions become payable when their hold ends (see <a href="/portal/links">Your links</a>).</p>
 <form method="post" action="/portal/logout"><button class="secondary">Sign out</button></form>`,
   )
 }
@@ -459,6 +486,7 @@ const referralCells = (r: Referral) => [
   esc(r.plan),
   money(r.amount_cents, r.currency),
   `<span class="state-${esc(r.state)}">${esc(stateLabel(r))}</span>`,
+  `<a href="/portal/referrals/${esc(r.id)}">Details</a>`,
 ]
 
 /** Parses ?from= and ?to= (YYYY-MM-DD, both inclusive) into ISO instants for the queries. */
@@ -487,7 +515,107 @@ async function referralsPage(env: Env, partner: SessionPartner, url: URL): Promi
 <p class="muted">One row per payment that named your code${payout ? "" : ", newest first (the latest 500; the CSV has them all)"}.
 We never show who the customer was.</p>
 <p>${rangeForm("/portal/referrals.csv")}</p>
-${table(["Date", "Product", "Plan", "Amount", "State"], rows.map(referralCells), [3])}`,
+${table(["Date", "Product", "Plan", "Amount", "State", ""], rows.map(referralCells), [3])}`,
+  )
+}
+
+/** What became of a commission, as a sentence. `r` is a sale. */
+function outcome(r: ReferralDetail): string {
+  const paidOut = `Paid out${r.payout_at ? ` on ${esc(day(r.payout_at))}` : ""}, in <a href="/portal/referrals?payout=${encodeURIComponent(r.payout_id ?? "")}">payout ${esc(r.payout_id)}</a>.`
+  if (r.reversed_reason === "outside_window") {
+    const span =
+      r.window_months === null ? "the time we pay for" : r.window_months === 1 ? "a month" : `${r.window_months} months`
+    const late = `This payment came more than ${span} after the customer's first commissioned payment, so it earns nothing.`
+    // Stripe can report the customer's first payment last. A sale paid out by then stays paid, and an
+    // adjustment takes the money back (closeWindow in commissions.ts).
+    return r.state === "paid"
+      ? `${paidOut} ${late} We found that out after paying you, so the payout stands and an adjustment takes the commission back.`
+      : late
+  }
+  // Past its date and still held: the daily run hasn't come yet, or it waits on an unclear refund total
+  // (unclearRefundTotals in commissions.ts).
+  if (r.state === "held" && r.payable_at <= now())
+    return `Its hold ended on ${esc(day(r.payable_at))}. It becomes payable at the next daily update, or once a refund or dispute on the payment has been confirmed.`
+  if (r.state === "held")
+    return `Held until ${esc(day(r.payable_at))}, so that a refund or chargeback can settle first. Then it becomes payable.`
+  if (r.state === "payable") return "Payable: it goes out with your next payout, once your balance reaches the minimum."
+  if (r.state === "paid") return paidOut
+  if (r.reversed_reason === "refund") return "The customer's payment was refunded in full, so it earns nothing."
+  if (r.reversed_reason === "dispute")
+    // The ledger gives the same reason to a dispute still open and one that was lost.
+    return "The customer disputed the payment with their bank and the money was taken back, so it earns nothing. If a dispute that is still open is won, the commission comes back."
+  if (r.reversed_reason === "self_referral")
+    return "The purchase was made with your own email address, and buying through your own link doesn't earn a commission."
+  return "Reversed, so it earns nothing."
+}
+
+/** Why an adjustment row was made, by the name its plan carries (see commissions.ts). */
+const ADJUSTMENT_NOTES: Record<string, string> = {
+  Refund: "refunded after this was paid out",
+  Dispute: "disputed after this was paid out",
+  Reinstated: "a refund or dispute was undone",
+  "Outside window": "outside the window, after this was paid out",
+  "Payout difference": "the payout sent differed from your balance; its two rows cancel out",
+}
+
+/**
+ * How one commission was worked out: the amount it is a share of, the rate, and everything that
+ * has changed it since. Nothing here names the customer, and the tax they paid is left out, since
+ * it would say where they are.
+ */
+async function referralPage(env: Env, partner: SessionPartner, id: string): Promise<Response> {
+  const r = await referralDetail(env, partner.id, id)
+  if (!r) return new Response("Not found", { status: 404 })
+  const cash = (cents: number) => money(cents, r.currency)
+  const live = (row: Referral) => (row.state === "reversed" ? 0 : row.amount_cents)
+  // A sale not yet paid out is reduced in place; one already paid out keeps its amount and gains rows.
+  const inPlace = live(r) - r.earned_cents
+  const rate = ["Your rate when it was recorded", percent(r.rate_bps)]
+  const rows = [
+    ...(r.invoice
+      ? [
+          [
+            `The customer's whole invoice, paid in ${r.invoice.payments} payments, after any discount and before tax`,
+            cash(r.invoice.basis_cents),
+          ],
+          rate,
+          ["Commission on the whole invoice", cash(r.invoice.earned_cents)],
+          ["This payment's part of the invoice", cash(r.basis_cents)],
+          ["This payment's share of the commission", cash(r.earned_cents)],
+        ]
+      : [
+          ["The customer paid, after any discount and before tax", cash(r.basis_cents)],
+          rate,
+          ["Commission", cash(r.earned_cents)],
+        ]),
+    ...(inPlace === 0
+      ? []
+      : [
+          [
+            r.state === "reversed"
+              ? `Reversed${r.reversed_reason ? ` (${esc(r.reversed_reason.replace("_", " "))})` : ""}`
+              : "Changed by a refund or dispute of part of the payment",
+            cash(inPlace),
+          ],
+        ]),
+    ...r.adjustments.map((a) => [
+      `${esc(day(a.paid_at))}: ${esc(a.plan)}${ADJUSTMENT_NOTES[a.plan] ? ` <span class="muted">(${esc(ADJUSTMENT_NOTES[a.plan])})</span>` : ""} · <span class="state-${esc(a.state)}">${esc(stateLabel(a))}</span>`,
+      cash(live(a)),
+    ]),
+    [
+      "<strong>It earns you</strong>",
+      `<strong>${cash(r.adjustments.reduce((sum, a) => sum + live(a), live(r)))}</strong>`,
+    ],
+  ]
+  return render(
+    "Commission",
+    `<h1>Commission <span class="muted">of ${esc(day(r.paid_at))}</span></h1>
+<p>${esc(productName(r.product))} · ${esc(r.plan)}</p>
+${table(["", ""], rows, [1])}
+${r.invoice ? `<p class="muted">The commission is worked out and rounded once, on the whole invoice, then divided between its payments by how much each one paid. The shares add up to it exactly, so one share can differ slightly from your rate applied to that payment alone. Each payment has its own row under Referrals.</p>` : ""}
+<p>${outcome(r)}</p>
+${r.window_months === null ? "" : `<p class="muted">Recorded under terms that pay on a customer's payments for ${r.window_months === 1 ? "a month" : `${r.window_months} months`} from their first.</p>`}
+<p class="muted">We never show who the customer was. <a href="/portal/referrals">All referrals</a></p>`,
   )
 }
 
@@ -580,6 +708,7 @@ const FEED_TOKEN_LABEL_MAX = 40
 /** The Account page. `fresh` is a token this request created, shown this once. */
 async function accountPage(
   env: Env,
+  origin: string,
   partner: SessionPartner,
   flash: string,
   fresh?: { token: string; label: string },
@@ -628,7 +757,7 @@ ${list}
   <label>A new token, named for what will use it <input name="label" required maxlength="${FEED_TOKEN_LABEL_MAX}" placeholder="My dashboard"></label>
   <button class="secondary">Create a token</button>
 </form>
-${await connectedSites(env, partner.id)}`,
+${await connectSection(env, origin, partner)}`,
   )
 }
 
@@ -736,7 +865,7 @@ async function saveAccount(
  * Creates a feed token. Live token names are unique per partner (by index), so
  * resubmitting the form by reloading the page that showed the token can't create a second one.
  */
-async function newFeedToken(env: Env, partner: SessionPartner, given: string): Promise<Response> {
+async function newFeedToken(env: Env, origin: string, partner: SessionPartner, given: string): Promise<Response> {
   const label = given.replace(/\s+/g, " ").trim()
   // Reject control and format characters: a zero-width one would let two names look identical.
   if (!label || label.length > FEED_TOKEN_LABEL_MAX || /[\p{Cc}\p{Cf}\p{Zl}\p{Zp}]/u.test(label)) {
@@ -814,7 +943,7 @@ async function newFeedToken(env: Env, partner: SessionPartner, given: string): P
     )
   }
   // Rendered in the POST response. The token is never stored or put in a URL.
-  return accountPage(env, partner, "", { token, label })
+  return accountPage(env, origin, partner, "", { token, label })
 }
 
 /** Revokes one live token, identified by a prefix of its stored hash, which reveals nothing about the token. */

@@ -1,5 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
-import { recordPayout } from "../src/commissions"
+import { recordPayout, recordSale } from "../src/commissions"
+import { configure, program } from "../src/config"
 import { summaryFor } from "../src/partner-data"
 import { insertCommission } from "./helpers/fixtures"
 import { harness, type Harness } from "./helpers/portal-harness"
@@ -109,6 +110,265 @@ describe("overview", () => {
     })
     const [hv] = await summaryFor(h.env, id, "2000-01-01T00:00:00.000Z")
     expect(hv.lifetime).toMatchObject({ referrals: 1, paid_sales: 1, earned: 2000 })
+  })
+})
+
+describe("new customers and renewals", () => {
+  const sub = (n: number, paidAt: string, over: Record<string, string | number | null> = {}) =>
+    insertCommission(h.db, {
+      id: `in_${n}`,
+      partner_id: id,
+      product: "cadence",
+      customer_ref: "cus_1",
+      rate_bps: 2000,
+      earned_cents: 2000,
+      amount_cents: 2000,
+      paid_at: paidAt,
+      ...over,
+    })
+
+  it("splits what a subscription earned, this month and in all", async () => {
+    vi.useFakeTimers({ toFake: ["Date"], now: Date.parse("2026-03-15T12:00:00.000Z") })
+    sub(1, "2026-01-10T00:00:00.000Z")
+    sub(2, "2026-02-10T00:00:00.000Z")
+    sub(3, "2026-03-10T00:00:00.000Z")
+    sub(4, "2026-03-11T00:00:00.000Z", { customer_ref: "cus_2", amount_cents: 500, earned_cents: 500 })
+    const page = await html("/portal")
+    expect(page).toMatch(/<td>Earned<\/td><td class="num">\$25\.00<\/td><td class="num">\$65\.00<\/td>/)
+    expect(page).toContain(
+      '<td><span class="muted">from new customers</span></td><td class="num">$5.00</td><td class="num">$25.00</td>',
+    )
+    expect(page).toContain(
+      '<td><span class="muted">from renewals</span></td><td class="num">$20.00</td><td class="num">$40.00</td>',
+    )
+    expect(page).toContain("renewals are a customer's payments after their first")
+  })
+
+  it("shows a subscription's split before it has earned, and none for a one-time product", async () => {
+    const page = await html("/portal")
+    expect(page.match(/from renewals/g)).toHaveLength(1)
+    expect(page.indexOf("from renewals")).toBeLessThan(page.indexOf("<h2>Harbor"))
+  })
+
+  it("shows it for a one-time product once a customer has bought again", async () => {
+    insertCommission(h.db, { id: "pi_1", partner_id: id, customer_ref: "cus_1", paid_at: "2026-01-10T00:00:00.000Z" })
+    insertCommission(h.db, { id: "pi_2", partner_id: id, customer_ref: "cus_1", paid_at: "2026-02-10T00:00:00.000Z" })
+    expect((await html("/portal")).match(/from renewals/g)).toHaveLength(2)
+  })
+
+  it("says nothing of renewals in a program with no subscription", async () => {
+    const example = program()
+    configure({ ...example, products: { harbor: example.products.harbor! } })
+    try {
+      const page = await html("/portal")
+      expect(page).not.toContain("renewals")
+      expect(page).toContain("Earned is after refunds. Held commissions")
+    } finally {
+      configure(example)
+    }
+  })
+})
+
+describe("one commission", () => {
+  const publicId = (rowId: string) =>
+    `c_${(h.db.raw.prepare("SELECT public_id FROM commissions WHERE id = ?").get(rowId) as { public_id: string }).public_id}`
+  const detail = (rowId: string) => html(`/portal/referrals/${publicId(rowId)}`)
+  const line = (label: string, amount: string) => `<td>${label}</td><td class="num">${amount}</td>`
+
+  it("is linked from each row of the list", async () => {
+    insertCommission(h.db, { partner_id: id })
+    expect(await html("/portal/referrals")).toContain(
+      `<td><a href="/portal/referrals/${publicId("pi_1")}">Details</a></td>`,
+    )
+  })
+
+  it("shows the amount, the rate and the commission of a held sale", async () => {
+    insertCommission(h.db, {
+      partner_id: id,
+      paid_at: "2026-01-10T00:00:00.000Z",
+      payable_at: "2099-03-11T00:00:00.000Z",
+      charged_cents: 12345,
+    })
+    const page = await detail("pi_1")
+    expect(page).toContain(title("Commission"))
+    expect(page).toContain('<h1>Commission <span class="muted">of 2026-01-10</span></h1>')
+    expect(page).toContain("<p>Harbor · License</p>")
+    expect(page).toContain(line("The customer paid, after any discount and before tax", "$100.00"))
+    expect(page).toContain(line("Your rate when it was recorded", "30%"))
+    expect(page).toContain(line("Commission", "$30.00"))
+    expect(page).toContain(line("<strong>It earns you</strong>", "<strong>$30.00</strong>"))
+    expect(page).toContain("<p>Held until 2099-03-11, so that a refund or chargeback can settle first.")
+    // The tax-included amount would say where the customer is.
+    expect(page).not.toContain("123.45")
+    expect(page).not.toContain("Recorded under terms")
+  })
+
+  it("doesn't promise a date that has passed for a sale still held", async () => {
+    insertCommission(h.db, { partner_id: id, payable_at: "2026-01-11T00:00:00.000Z" })
+    const page = await detail("pi_1")
+    expect(page).toContain("<p>Its hold ended on 2026-01-11. It becomes payable at the next daily update,")
+    expect(page).not.toContain("Held until")
+  })
+
+  it("shows what a part refund took from a sale not yet paid out", async () => {
+    insertCommission(h.db, { partner_id: id, amount_cents: 1800, state: "payable" })
+    const page = await detail("pi_1")
+    expect(page).toContain(line("Changed by a refund or dispute of part of the payment", "-$12.00"))
+    expect(page).toContain(line("<strong>It earns you</strong>", "<strong>$18.00</strong>"))
+    expect(page).toContain("<p>Payable: it goes out with your next payout")
+  })
+
+  it.each([
+    ["refund", 0, "The customer's payment was refunded in full"],
+    ["dispute", 0, "The customer disputed the payment with their bank and the money was taken back"],
+    ["self_referral", 3000, "The purchase was made with your own email address"],
+  ])("shows a sale reversed for a %s as earning nothing", async (reason, amount, sentence) => {
+    insertCommission(h.db, { partner_id: id, state: "reversed", reversed_reason: reason, amount_cents: amount })
+    const page = await detail("pi_1")
+    expect(page).toContain(line(`Reversed (${reason.replace("_", " ")})`, "-$30.00"))
+    expect(page).toContain(line("<strong>It earns you</strong>", "<strong>$0.00</strong>"))
+    expect(page).toContain(`<p>${sentence}`)
+  })
+
+  it("shows a paid sale's payout, and the rows that adjusted it since", async () => {
+    insertCommission(h.db, { partner_id: id, customer_ref: "cus_1", state: "payable" })
+    const paid = await recordPayout(h.env, id, "usd", "PP-1", "admin@x")
+    if (!paid.ok) throw new Error(paid.error)
+    insertCommission(h.db, {
+      id: "pi_1:adj:1",
+      parent_id: "pi_1",
+      partner_id: id,
+      plan: "Refund",
+      amount_cents: -1000,
+      paid_at: "2026-02-01T00:00:00.000Z",
+      state: "payable",
+    })
+    const page = await detail("pi_1")
+    expect(page).toContain(`in <a href="/portal/referrals?payout=${paid.id}">payout ${paid.id}</a>.</p>`)
+    expect(page).toContain(
+      line(
+        '2026-02-01: Refund <span class="muted">(refunded after this was paid out)</span> · <span class="state-payable">payable</span>',
+        "-$10.00",
+      ),
+    )
+    expect(page).toContain(line("<strong>It earns you</strong>", "<strong>$20.00</strong>"))
+    // The adjustment's own link leads to the same page.
+    expect(await detail("pi_1:adj:1")).toBe(page)
+  })
+
+  it("says which window a subscription payment was recorded under, and when it fell outside", async () => {
+    insertCommission(h.db, { partner_id: id, product: "cadence", window_months: 12 })
+    insertCommission(h.db, {
+      id: "in_2",
+      partner_id: id,
+      product: "cadence",
+      window_months: 12,
+      state: "reversed",
+      reversed_reason: "outside_window",
+    })
+    expect(await detail("pi_1")).toContain("pay on a customer's payments for 12 months from their first.")
+    const late = await detail("in_2")
+    expect(late).toContain("<p>This payment came more than 12 months after the customer's first commissioned payment")
+    expect(late).toContain(line("Reversed (outside window)", "-$30.00"))
+  })
+
+  /** A subscription invoice as Stripe's event would have it recorded. */
+  const invoice = (saleId: string, paidAt: string, over: Partial<Parameters<typeof recordSale>[1]> = {}) =>
+    recordSale(h.env, {
+      id: saleId,
+      product: "cadence",
+      code: "sarah",
+      plan: "Monthly",
+      customerRef: "cus_1",
+      customerEmail: null,
+      chargeId: `ch_${saleId}`,
+      paymentIntent: null,
+      chargedCents: 10000,
+      basisCents: 10000,
+      currency: "usd",
+      paidAt,
+      windowAt: paidAt,
+      ...over,
+    })
+
+  it("keeps the link to the payout when the customer's first payment is reported after it", async () => {
+    expect(await invoice("in_13", "2026-02-01T00:00:00.000Z", { chargedCents: 20000, basisCents: 20000 })).toBe(
+      "recorded",
+    )
+    h.db.raw.exec("UPDATE commissions SET state = 'payable'")
+    const paid = await recordPayout(h.env, id, "usd", "PP-1", "admin@x")
+    if (!paid.ok) throw new Error(paid.error)
+    // The payment that started the 12 months, delivered last.
+    expect(await invoice("in_1", "2025-01-01T00:00:00.000Z")).toBe("recorded")
+
+    const page = await detail("in_13")
+    expect(page).toContain(
+      `in <a href="/portal/referrals?payout=${paid.id}">payout ${paid.id}</a>. This payment came more than`,
+    )
+    expect(page).toContain("so the payout stands and an adjustment takes the commission back.")
+    expect(page).toMatch(/Outside window <span class="muted">.*?-\$40\.00/)
+    expect(page).toContain(line("<strong>It earns you</strong>", "<strong>$0.00</strong>"))
+    // The clawback's own Details link leads to the same payout.
+    expect(await detail("in_13:adj:1")).toBe(page)
+  })
+
+  it("explains a split invoice, whose share can be a cent off the rate on that payment alone", async () => {
+    h.db.raw
+      .prepare(
+        "INSERT INTO partner_rates (partner_id, product, rate_bps, set_at) VALUES (?, 'cadence', 1000, '2026-01-01')",
+      )
+      .run(id)
+    const payment = (n: number) => ({ paymentIntent: `pi_${n}`, chargeId: `ch_${n}`, amount: 5005 })
+    await invoice("in_1", "2026-02-01T00:00:00.000Z", {
+      chargeId: null,
+      chargedCents: 10010,
+      basisCents: 10010,
+      findPayments: async () => [payment(1), payment(2)],
+    })
+    const [first, second] = [await detail("in_1"), await detail("in_1:pay:2")]
+    for (const page of [first, second]) {
+      expect(page).toContain(
+        line("The customer's whole invoice, paid in 2 payments, after any discount and before tax", "$100.10"),
+      )
+      expect(page).toContain(line("Commission on the whole invoice", "$10.01"))
+      expect(page).toContain(line("This payment's part of the invoice", "$50.05"))
+      expect(page).toContain("worked out and rounded once, on the whole invoice")
+    }
+    // 10% of $50.05 rounds to $5.01, but the two shares must add up to $10.01.
+    expect(first).toContain(line("This payment's share of the commission", "$5.01"))
+    expect(second).toContain(line("This payment's share of the commission", "$5.00"))
+    expect(second).toContain(line("<strong>It earns you</strong>", "<strong>$5.00</strong>"))
+  })
+
+  it("doesn't speak of a whole invoice for a sale with one payment, whatever adjusted it", async () => {
+    insertCommission(h.db, { partner_id: id, state: "paid" })
+    insertCommission(h.db, { id: "pi_1:adj:1", parent_id: "pi_1", partner_id: id, plan: "Refund", amount_cents: -100 })
+    insertCommission(h.db, { id: "pi_2", partner_id: id })
+    expect(await detail("pi_1")).not.toContain("whole invoice")
+  })
+
+  it("never shows a customer or Stripe id", async () => {
+    insertCommission(h.db, {
+      id: "pi_secret_123",
+      partner_id: id,
+      customer_ref: "cus_secret_456",
+      charge_id: "ch_secret_789",
+    })
+    expect(await detail("pi_secret_123")).not.toMatch(/secret/)
+  })
+
+  it("is not found for another partner's sale, an unknown id or a malformed one", async () => {
+    const other = h.addPartner({ email: "other@example.com", code: "other" })
+    insertCommission(h.db, { id: "pi_other", partner_id: other })
+    for (const path of [publicId("pi_other"), "c_0000000000000000", "pi_other", "c_XYZ"]) {
+      expect((await h.call(`/portal/referrals/${path}`, { cookie })).status).toBe(404)
+    }
+  })
+
+  it("needs a session", async () => {
+    insertCommission(h.db, { partner_id: id })
+    const res = await h.call(`/portal/referrals/${publicId("pi_1")}`)
+    expect(res.headers.get("Location")).toBe("/portal/login")
   })
 })
 

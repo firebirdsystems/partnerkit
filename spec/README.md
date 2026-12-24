@@ -160,6 +160,16 @@ takes out of the set stops working within ten minutes.
   links to `<the site's origin>/connect/return`. A site should have a page
   there. Approving ends any earlier grant of that partner's to the same
   site.
+- **Starting from the program.** The Account page of the program's portal
+  links a signed-in partner to
+  `<the site's origin>/connect/start?program=<the program's hostname>`, for
+  each allowed site they haven't connected. A site should have a page there
+  that offers to connect that program once its visitor has signed in. The
+  link says which program and nothing about the partner, and it approves
+  nothing: the site still asks with `POST /connect/v1/grants`, by the address
+  its visitor signed in with, and the program's email is still what approves.
+  Anyone can make such a link, so a site should ask its visitor before it
+  sends the request.
 - **`GET /feed/v1/summary`**, claim `grant`: the summary, as a feed token
   gets it. `403 { "error": "No live grant." }` for a grant that is waiting,
   has ended or never was: the three look the same. A grant reads nothing
