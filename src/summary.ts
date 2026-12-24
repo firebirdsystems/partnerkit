@@ -5,7 +5,7 @@
  */
 
 import { minimumPayout } from "./commissions"
-import { productName, program } from "./config"
+import { program } from "./config"
 import { sendEmail, summaryEmail } from "./email"
 import type { Env } from "./env"
 import { day, money } from "./html"
@@ -48,20 +48,26 @@ export interface UnrecordedRow {
   seen_at: string
 }
 
-export const unrecordedLine = (u: UnrecordedRow) =>
-  `${day(u.seen_at)} ${productName(u.product)}, ${u.sale}: ${u.reason}${u.code ? ` (code ${u.code.toUpperCase()})` : ""}`
-
 /**
- * Sales not recorded since the last summary (?1) for a reason it hasn't told yet. A subscription
- * started from a mistyped link is refused again at every renewal, for the same product, reason and
- * code: the admin's page lists each of those sales, and the email tells of the first.
- *
- * It compares rows and keeps no record of what was told, so it tells a reason again when no earlier
- * row with it is left: the only such sale was sent again and refused again (its row is rewritten
- * with a new seen_at), or the earlier rows have passed the 90 days.
+ * What the summary hasn't told yet: each reason and code on the list with no row in unrecorded_told,
+ * with how many sales it has refused and the latest of them. A subscription started from a mistyped
+ * link is refused at every renewal, and on a Stripe account several products share each endpoint
+ * refuses the sale, so what was told is kept by reason and code and not worked out from the rows.
  */
-const NEWLY_UNRECORDED = `FROM unrecorded u WHERE u.seen_at > ?1 AND NOT EXISTS (
-  SELECT 1 FROM unrecorded o WHERE o.seen_at <= ?1 AND o.product = u.product AND o.reason = u.reason AND o.code IS u.code)`
+const UNTOLD = `SELECT u.reason, COALESCE(u.code, '') AS code, COUNT(*) AS sales, MAX(u.seen_at) AS seen_at
+  FROM unrecorded u
+  WHERE NOT EXISTS (SELECT 1 FROM unrecorded_told t WHERE t.reason = u.reason AND t.code = COALESCE(u.code, ''))
+  GROUP BY u.reason, COALESCE(u.code, '') ORDER BY seen_at DESC LIMIT 200`
+
+interface Untold {
+  reason: string
+  code: string
+  sales: number
+  seen_at: string
+}
+
+const untoldLine = (u: Untold) =>
+  `${u.sales} sale${u.sales === 1 ? "" : "s"}, the latest on ${day(u.seen_at)}: ${u.reason}${u.code ? ` (code ${u.code.toUpperCase()})` : ""}`
 
 const more = (lines: string[], total: number) =>
   total > lines.length ? [...lines, `and ${total - lines.length} more`] : lines
@@ -74,15 +80,21 @@ const more = (lines: string[], total: number) =>
 export async function sendSummary(env: Env, at = now()): Promise<void> {
   try {
     const db = env.DB!
-    await db
-      .prepare("DELETE FROM unrecorded WHERE seen_at < ?")
-      .bind(new Date(Date.parse(at) - UNRECORDED_DAYS * DAY_MS).toISOString())
-      .run()
+    await db.batch([
+      db
+        .prepare("DELETE FROM unrecorded WHERE seen_at < ?")
+        .bind(new Date(Date.parse(at) - UNRECORDED_DAYS * DAY_MS).toISOString()),
+      // A reason with no sale left on the list is forgotten, so that it is told if it comes back.
+      db.prepare(
+        `DELETE FROM unrecorded_told WHERE NOT EXISTS (
+           SELECT 1 FROM unrecorded u WHERE u.reason = unrecorded_told.reason AND COALESCE(u.code, '') = unrecorded_told.code)`,
+      ),
+    ])
     if (program().weeklySummary === false || !env.ADMIN_EMAIL || !env.EMAIL || !env.EMAIL_FROM) return
     const last = await setting(env, "summary_sent")
     if (last && Date.parse(at) - Date.parse(last) < 7 * DAY_MS - DAY_MS / 2) return
 
-    const [{ results: pending }, { results: payable }, { results: unrecorded }, missed] = await Promise.all([
+    const [{ results: pending }, { results: payable }, { results: untold }] = await Promise.all([
       db
         .prepare("SELECT name, created_at FROM partners WHERE status = 'pending' ORDER BY created_at")
         .all<{ name: string; created_at: string }>(),
@@ -93,14 +105,7 @@ export async function sendSummary(env: Env, at = now()): Promise<void> {
         )
         .all<{ partner_id: number; currency: string; cents: number }>(),
       // Standing things (applications, payouts) are repeated each week; these are told once.
-      db
-        .prepare(`SELECT u.* ${NEWLY_UNRECORDED} ORDER BY u.seen_at DESC LIMIT ?2`)
-        .bind(last ?? "", LISTED)
-        .all<UnrecordedRow>(),
-      db
-        .prepare(`SELECT COUNT(*) AS n ${NEWLY_UNRECORDED}`)
-        .bind(last ?? "")
-        .first<{ n: number }>(),
+      db.prepare(UNTOLD).all<Untold>(),
     ])
 
     const due = new Map<string, { partners: number; cents: number }>()
@@ -130,14 +135,13 @@ export async function sendSummary(env: Env, at = now()): Promise<void> {
           ),
         ].join("\n"),
       )
-    const missedCount = missed?.n ?? 0
-    if (missedCount)
+    if (untold.length)
       sections.push(
         [
-          `${missedCount} sale${missedCount === 1 ? "" : "s"} named a partner or a product and ${missedCount === 1 ? "was" : "were"} not recorded:`,
+          "Sales that named a partner or a product and were not recorded:",
           ...more(
-            unrecorded.map((u) => `- ${unrecordedLine(u)}`),
-            missedCount,
+            untold.slice(0, LISTED).map((u) => `- ${untoldLine(u)}`),
+            untold.length,
           ),
           "The admin's Not recorded page lists every such sale. Once the cause is fixed, resending a sale's event from Stripe records it.",
         ].join("\n"),
@@ -145,8 +149,17 @@ export async function sendSummary(env: Env, at = now()): Promise<void> {
     if (!sections.length) return
 
     const origin = await setting(env, "origin")
-    if (await sendEmail(env, summaryEmail(env.ADMIN_EMAIL, sections, origin && `${origin}/admin`)))
-      await setSetting(env, "summary_sent", at)
+    if (!(await sendEmail(env, summaryEmail(env.ADMIN_EMAIL, sections, origin && `${origin}/admin`)))) return
+    await setSetting(env, "summary_sent", at)
+    // Exactly what the email was built from: a reason first noted since then is told next time.
+    if (untold.length)
+      await db.batch(
+        untold.map((u) =>
+          db
+            .prepare("INSERT INTO unrecorded_told (reason, code, told_at) VALUES (?, ?, ?) ON CONFLICT DO NOTHING")
+            .bind(u.reason, u.code, at),
+        ),
+      )
   } catch (err) {
     console.error("[summary] failed:", (err as Error).message)
   }

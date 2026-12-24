@@ -51,8 +51,8 @@ the template's `npm run deploy` applies it before the new code goes up.
 - **Database:** `schema/0002_grants.sql` adds the tables `grants` and
   `grant_requests`, `schema/0003_promotion_codes.sql` adds the column
   `commissions.promotion_code` and the table `promotion_credits`, and
-  `schema/0004_owner_summary.sql` adds the tables `unrecorded` and
-  `settings`. The template's `npm run deploy` applies them. If you deploy
+  `schema/0004_owner_summary.sql` adds the tables `unrecorded`,
+  `unrecorded_told` and `settings`. The template's `npm run deploy` applies them. If you deploy
   another way, apply them before the new code: without `0003`, no sale is
   recorded, whether or not you use promotion codes. Without `0004`, sales
   are recorded, and the weekly email, the "Not recorded" page and the

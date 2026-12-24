@@ -262,10 +262,9 @@ Two things keep you from having to look:
 
   A subscription that started from a mistyped link is listed again at each
   renewal, since each payment is a sale you could still record. The weekly
-  email leaves out a sale when an earlier one on the list has the same
-  product, reason and code, so it tells you once, not every month. It tells
-  you again if you resend the only such sale and it is still refused, or if
-  the next one comes after the earlier one has aged off the list.
+  email tells you about a reason and code once, with how many sales it has
+  refused, not every month. It tells you again only if every sale with that
+  reason has left the list and one then comes back.
 
   If every sale of a one-time product shows up here with a code you don't
   recognise, your checkout is putting an id of its own in

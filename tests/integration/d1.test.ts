@@ -40,6 +40,7 @@ describe("the schema on D1", () => {
       "sessions",
       "settings",
       "unrecorded",
+      "unrecorded_told",
     ])
   })
 

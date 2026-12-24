@@ -64,8 +64,8 @@ describe("the weekly summary", () => {
     expect(m.subject).toBe("Example Works Partners: this week")
     expect(m.text).toContain("1 application waiting:\n- Amy, applied 2026-02-27")
     expect(m.text).toContain("Payouts due:\n- $60.00 to 1 partner\n- €70.00 to 1 partner")
-    expect(m.text).toContain("1 sale named a partner or a product and was not recorded:")
-    expect(m.text).toMatch(/- \d{4}-\d\d-\d\d Harbor, pi_9: no partner has this code \(code NOBODY\)/)
+    expect(m.text).toContain("Sales that named a partner or a product and were not recorded:")
+    expect(m.text).toMatch(/- 1 sale, the latest on \d{4}-\d\d-\d\d: no partner has this code \(code NOBODY\)/)
     expect(m.text).toContain("https://partners.works.example/admin\n")
     expect(setting("summary_sent")).toBe(later(1))
   })
@@ -91,29 +91,68 @@ describe("the weekly summary", () => {
     expect(email.sent[1]!.text).not.toContain("not recorded")
   })
 
-  it("tells of a reason once, not at each renewal refused for it", async () => {
-    const seen = (saleId: string, at: string) =>
-      db.raw.prepare("UPDATE unrecorded SET seen_at = ? WHERE sale = ?").run(at, saleId)
-    await recordSale(env, sale({ id: "in_1", code: "jnae" }))
-    seen("in_1", NOW)
+  it("tells of a reason and code once, however many sales and whichever product's endpoint refused them", async () => {
+    const told = () => allRows(db, "unrecorded_told").map((r) => [r.reason, r.code])
+    // Three monthly invoices of one subscription before the first summary: one line, not three.
+    for (const id of ["in_1", "in_2", "in_3"]) await recordSale(env, sale({ id, code: "jnae" }))
     await sendSummary(env, later(1))
-    expect(email.sent[0]!.text).toContain("in_1: no partner has this code (code JNAE)")
+    expect(email.sent[0]!.text).toMatch(
+      /- 3 sales, the latest on \d{4}-\d\d-\d\d: no partner has this code \(code JNAE\)/,
+    )
+    expect(email.sent[0]!.text.match(/JNAE/g)).toHaveLength(1)
+    expect(told()).toEqual([["no partner has this code", "jnae"]])
 
-    // The next month's invoice, and a sale under another mistyped code.
-    await recordSale(env, sale({ id: "in_2", code: "jnae" }))
-    seen("in_2", later(30))
-    await sendSummary(env, later(31))
+    // The next renewal, noted by another product's endpoint, and the first sale sent again.
+    await noteUnrecorded(env, "cadence", "in_4", "no partner has this code", "jnae")
+    await recordSale(env, sale({ id: "in_1", code: "jnae" }))
+    await sendSummary(env, later(8))
     expect(email.sent).toHaveLength(1)
-    await recordSale(env, sale({ id: "in_3", code: "jnae" }))
-    await recordSale(env, sale({ id: "in_4", code: "sraah" }))
-    seen("in_3", later(60))
-    seen("in_4", later(60))
-    await sendSummary(env, later(61))
+
+    // Another code is news.
+    await recordSale(env, sale({ id: "in_5", code: "sraah" }))
+    await sendSummary(env, later(15))
     expect(email.sent).toHaveLength(2)
-    expect(email.sent[1]!.text).toContain("1 sale named a partner or a product and was not recorded:")
-    expect(email.sent[1]!.text).toContain("in_4: no partner has this code (code SRAAH)")
+    expect(email.sent[1]!.text).toContain("no partner has this code (code SRAAH)")
     expect(email.sent[1]!.text).not.toContain("JNAE")
-    expect(allRows(db, "unrecorded")).toHaveLength(4)
+    expect(allRows(db, "unrecorded")).toHaveLength(5)
+  })
+
+  it("tells of a sale noted while the summary was being built the next time, not twice", async () => {
+    await noteUnrecorded(env, "harbor", "pi_1", "it names no product")
+    const send = email.send
+    vi.spyOn(email, "send").mockImplementationOnce(async (m) => {
+      await noteUnrecorded(env, "harbor", "pi_2", "no partner has this code", "late")
+      return send(m)
+    })
+    await sendSummary(env, later(1))
+    expect(email.sent[0]!.text).not.toContain("LATE")
+    await sendSummary(env, later(8))
+    expect(email.sent).toHaveLength(2)
+    expect(email.sent[1]!.text).toContain("(code LATE)")
+    expect(email.sent[1]!.text).not.toContain("it names no product")
+    await sendSummary(env, later(15))
+    expect(email.sent).toHaveLength(2)
+  })
+
+  it("tells of a reason again once every sale with it has left the list and it comes back", async () => {
+    await recordSale(env, sale({ id: "in_1", code: "jnae" }))
+    await sendSummary(env, later(1))
+    db.raw.prepare("UPDATE unrecorded SET seen_at = ?").run(later(-100))
+    await sendSummary(env, later(2))
+    expect(allRows(db, "unrecorded_told")).toEqual([])
+    await recordSale(env, sale({ id: "in_2", code: "jnae" }))
+    await sendSummary(env, later(8))
+    expect(email.sent).toHaveLength(2)
+  })
+
+  it("doesn't mark a reason told when the email fails", async () => {
+    vi.spyOn(console, "error").mockImplementation(() => {})
+    await recordSale(env, sale({ code: "jnae" }))
+    vi.spyOn(email, "send").mockRejectedValueOnce(new Error("down"))
+    await sendSummary(env, NOW)
+    expect(allRows(db, "unrecorded_told")).toEqual([])
+    await sendSummary(env, later(1))
+    expect(email.sent[0]!.text).toContain("JNAE")
   })
 
   it("names ten of each and counts the rest", async () => {
@@ -124,7 +163,7 @@ describe("the weekly summary", () => {
     await sendSummary(env, later(1))
     const text = email.sent[0]!.text
     expect(text).toContain("12 applications waiting:")
-    expect(text).toContain("12 sales named a partner or a product and were not recorded:")
+    expect(text).toContain("Sales that named a partner or a product and were not recorded:")
     expect(text.match(/^and 2 more$/gm)).toHaveLength(2)
     expect(text).not.toContain("P10")
   })

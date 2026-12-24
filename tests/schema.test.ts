@@ -15,7 +15,7 @@ const RELEASED: Record<string, string> = {
   // Not released yet: it can still change, and this hash with it, until it is.
   "0002_grants.sql": "d0399a9744685dfc865e38c043deaf3593d982ebd939d3bcb58f540516b368f1",
   "0003_promotion_codes.sql": "7819576c93db48dfe5ef346759a6732c419ac8d565c1c046f8cf05604b2cf2ec",
-  "0004_owner_summary.sql": "700cc5599ca31056fa47257d6c41ce0dbcd260c9c4e57c95544f5f1c42ed24e9",
+  "0004_owner_summary.sql": "673c4df4e1d8da9e946de38b6d8c145246de714504bcc40e22de9a91e022588b",
 }
 const DIR = path.resolve(import.meta.dirname, "../schema")
 const names = () =>
