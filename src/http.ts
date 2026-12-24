@@ -27,10 +27,10 @@ export function json(data: unknown, status = 200, headers: Record<string, string
  * The body as text, or null if it is over max bytes. Reading stops there, so a public
  * endpoint can't be made to buffer a huge body.
  */
-export async function readCapped(req: Request, max: number): Promise<string | null> {
-  if (Number(req.headers.get("Content-Length")) > max) return null
-  if (!req.body) return ""
-  const reader = req.body.getReader()
+export async function readCapped(from: Request | Response, max: number): Promise<string | null> {
+  if (Number(from.headers.get("Content-Length")) > max) return null
+  if (!from.body) return ""
+  const reader = from.body.getReader()
   const decoder = new TextDecoder()
   let size = 0
   let text = ""

@@ -173,7 +173,7 @@ describe("confirming the change", () => {
     const res = await useLatestLink()
     expect(res.status).toBe(303)
     expect(location(res)).toBe(
-      "/portal/account?msg=Your sign-in email is now new@example.com. Other devices were signed out, and any feed tokens revoked: make new ones below.",
+      "/portal/account?msg=Your sign-in email is now new@example.com. Other devices were signed out, any feed tokens revoked and any connected sites disconnected.",
     )
   })
 
@@ -183,7 +183,7 @@ describe("confirming the change", () => {
     const notice = h.email.sent.at(-1)!
     expect(notice).toMatchObject({ to: "sarah@example.com", replyTo: "admin@works.example" })
     expect(notice.text).toContain(
-      "Sign-in email: now new@example.com (other devices were signed out, and feed tokens revoked)",
+      "Sign-in email: now new@example.com (other devices were signed out, feed tokens revoked and connected sites disconnected)",
     )
   })
 

@@ -103,6 +103,12 @@ export interface ProgramConfig {
   showTotals?: boolean
   /** Colors, logo and CSS for the portal, the admin and the built-in program page. Emails take the logo and accent. */
   look?: LookConfig
+  /**
+   * Sites that may ask your partners to show them their earnings, by origin, like ["https://partnerkit.net"].
+   * A site reads nothing until a partner approves it, from an email you send them, and then only that partner's
+   * earnings totals. Each site must publish its keys at /.well-known/jwks.json. Default: none.
+   */
+  connect?: string[]
   /** Products by id, in portal order. An id is a lower case letter, then up to 31 lower case letters, digits or _. */
   products: Record<string, ProductConfig>
 }
@@ -112,6 +118,9 @@ const CONTROL = /[\u0000-\u001f\u007f-\u009f\u2028\u2029]/
 
 /** Only characters a URL carries unchanged, and no "." or ".." segment, so a browser requests exactly this text. */
 const PROGRAM_PATH = /^\/(?:(?!\.{1,2}(?:\/|$))[A-Za-z0-9._~-]+(?:\/(?!\.{1,2}(?:\/|$))[A-Za-z0-9._~-]+)*)?$/
+
+/** Each site's keys are fetched and kept, so the list is short. */
+const MAX_CONNECT_SITES = 5
 
 /** A product id appears in the webhook path, in every table's product column and, upper-cased, in its secrets' names. */
 export const PRODUCT_ID = /^[a-z][a-z0-9_]{0,31}$/
@@ -146,6 +155,14 @@ export function checkProgram(config: ProgramConfig): ProgramConfig {
   if (config.showTotals !== undefined && typeof config.showTotals !== "boolean")
     fail("showTotals must be true or false")
   if (config.look !== undefined) checkLook(config.look, fail)
+  if (config.connect !== undefined) {
+    // Compared with a signed request's issuer as text, so each must be exactly an origin.
+    const isOrigin = (v: unknown) => httpsUrl(v) && new URL(v as string).origin === v
+    if (!Array.isArray(config.connect) || config.connect.length > MAX_CONNECT_SITES || !config.connect.every(isOrigin))
+      fail(
+        `connect must be a list of up to ${MAX_CONNECT_SITES} https origins, like ["https://partnerkit.net"], with no path or trailing slash`,
+      )
+  }
 
   const ids = Object.keys(config.products ?? {})
   if (ids.length === 0) fail("at least one product is required")
@@ -251,6 +268,8 @@ export const programPath = (): string => program().programPath ?? "/partners"
 /** "/partners/thanks", or "/thanks" when the program page is the site's home page. */
 export const thanksPath = (): string => `${programPath() === "/" ? "" : programPath()}/thanks`
 export const cookieDays = (): number => program().cookieDays ?? 60
+/** The origins of the sites that may ask partners to show them their earnings. */
+export const connectSites = (): string[] => program().connect ?? []
 
 /** "A", "A and B", "A, B and C". */
 export function joinNames(names: string[]): string {

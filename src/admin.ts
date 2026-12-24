@@ -596,7 +596,7 @@ async function partnerAction(
         here,
         "msg",
         emailChanged
-          ? "Saved. The new email applies at once; their sessions, sign-in links and feed tokens were revoked, so they sign in afresh with it and make new tokens."
+          ? "Saved. The new email applies at once; their sessions, sign-in links, feed tokens and connected sites were revoked, so they sign in afresh with it and set those up again."
           : "Saved.",
       )
     }
@@ -635,8 +635,8 @@ async function partnerAction(
         here,
         "msg",
         status === "active"
-          ? "Re-enabled. They sign in afresh, and need a new feed token."
-          : "Disabled. Their sessions and feed token are revoked, and new sales naming their codes are ignored.",
+          ? "Re-enabled. They sign in afresh, and set up any feed token or connected site again."
+          : "Disabled. Their sessions, feed tokens and connected sites are revoked, and new sales naming their codes are ignored.",
       )
     }
     case "rates": {

@@ -2,13 +2,16 @@
 
 What a program running this software says to other software: a dashboard a
 partner runs, or a registry that lists programs. Three documents, each with a
-JSON Schema beside this file.
+JSON Schema beside this file, and one way for a site to be let in by a
+partner ("Connect", below).
 
 | Document            | Address                                                                     | Who may read it   | Schema                               |
 | ------------------- | --------------------------------------------------------------------------- | ----------------- | ------------------------------------ |
 | Program description | `GET /.well-known/partner-program.json`                                     | anyone            | `partner-program.schema.json`        |
 | Program status      | `GET /.well-known/partner-program-status.json`                              | anyone            | `partner-program-status.schema.json` |
 | Partner feed, v1    | `GET /feed/v1/summary`, `GET /feed/v1/commissions`, `DELETE /feed/v1/token` | a partner's token | `feed-v1.schema.json`                |
+
+A site a partner has connected reads the summary too.
 
 The spec has its own version, apart from the software's. The software's
 version is in the description and the status, under `software.version`.
@@ -46,6 +49,11 @@ Everything here is already public on the program's own page.
   - `partners_paid`: how many partners the counted payouts went to
   - `paid_out[]`: each `currency`, and `at_least`, the total rounded down to two figures, in the
     currency's smallest unit
+
+- `connect`: only in a program that lets other sites ask its partners to show them their earnings (see
+  "Connect"):
+  - `url`: where a site asks, ending in `/connect/v1/grants`
+  - `sites[]`: the origins of the sites the program allows
 
 A partner may have terms of their own; the feed gives those.
 
@@ -97,7 +105,74 @@ there. Amounts are in the currency's smallest unit (cents).
   `{ "revoked": true }`. For software that holds a partner's token and should
   no longer: on disconnect, or after a breach.
 
-Errors are `{ "error": "..." }` with status 400, 401, 404, 405 or 429.
+Errors are `{ "error": "..." }` with status 400, 401, 403, 404, 405, 429 or 503.
 
 The feed carries what the portal shows and nothing more: no customer
 details, no Stripe ids.
+
+## Connect
+
+For a site that shows a partner what they have earned at several programs,
+without the partner making a token at each. The program's config names the
+sites it allows, and its description repeats them under `connect`. A site
+reads nothing until the partner approves it, and then only that partner's
+`GET /feed/v1/summary`.
+
+**What a site's word is worth.** A site says which email address is asking.
+The program takes that as a reason to send that address one email, and as
+nothing more. The partner's click on the program's own email is what
+approves, so a site, or someone holding its key, can read only the partners
+who said yes.
+
+### A signed request
+
+Every request from a site carries `Authorization: Bearer <jwt>`: a JWT
+signed with ES256, by a key the site publishes as a JWK set at
+`<its origin>/.well-known/jwks.json`. The header names the key (`kid`). The
+claims:
+
+- `iss`: the site's origin, as the program's config has it
+- `aud`: the program's origin, the one its `connect.url` is on. A request
+  made for one program is refused by every other.
+- `htm`, `htu`: the request's method, and its address without the query
+- `exp`: when it stops working, in seconds. No more than five minutes
+  ahead; a site makes one for each request.
+- `grant`: the grant the request is about, and when asking, `email`
+
+A program keeps a site's keys for ten minutes, and fetches them again at
+once (at most once a minute) for a `kid` it hasn't seen. So a site can
+publish a new key beside the old one and start signing with it, and a key it
+takes out of the set stops working within ten minutes.
+
+### Asking, reading, ending
+
+- **`POST /connect/v1/grants`**, claims `email` and `grant`. The grant id is
+  the site's to choose: 32 random bytes as base64url, 43 characters. The
+  answer is `202 { "asked": true }` whether or not the address is a partner
+  there, so it can't be used to find out. An active partner is emailed a
+  link that works once, for 24 hours. Asking again with the same grant id,
+  five minutes or more later, sends another email; either link approves it.
+  Asking under a new grant id ends the links sent for the old one. A partner
+  is sent five such emails a day at most, whichever sites ask, and the answer
+  doesn't say when one wasn't sent.
+- **The partner approves** on a page of the program's portal, which then
+  links to `<the site's origin>/connect/return`. A site should have a page
+  there. Approving ends any earlier grant of that partner's to the same
+  site.
+- **`GET /feed/v1/summary`**, claim `grant`: the summary, as a feed token
+  gets it. `403 { "error": "No live grant." }` for a grant that is waiting,
+  has ended or never was: the three look the same. A grant reads nothing
+  else under `/feed/v1/`.
+- **`DELETE /connect/v1/grants`**, claim `grant`: the site gives the grant
+  up. `200 { "revoked": true }` whether or not there was one.
+
+A grant has no end date. It ends when the site gives it up, when the partner
+disconnects the site on the portal's Account page, when the partner's
+sign-in email changes or the partner is disabled, and when the program takes
+the site out of its config: the site is refused at once, and the grants are
+deleted by the next daily run.
+
+Other answers: `401` for a request that isn't signed by an allowed site, or
+whose claims don't fit; `400` for one without the claim it needs; `404` from
+a program that allows no site; `503` when the site's keys couldn't be
+fetched.

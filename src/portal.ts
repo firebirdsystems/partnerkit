@@ -14,6 +14,9 @@
  *   POST /portal/account
  *   POST /portal/feed-token         Create a named feed token, shown once
  *   POST /portal/feed-token/revoke
+ *   GET  /portal/connect/:token     A site asks to show the partner's earnings (connect.ts)
+ *   POST /portal/connect/:token     Approve it
+ *   POST /portal/connect/revoke     Disconnect a site
  *   GET  /portal/app.js             Copy buttons
  *
  * Every POST must come from this origin; the SameSite=Lax cookie is not relied on for that.
@@ -21,6 +24,7 @@
 
 import { accountChangedEmail, confirmEmailEmail, loginLinkEmail, sendEmail } from "./email"
 import { programName, cookieDays, offeredProducts, productConfig, productName, programPath } from "./config"
+import { approvalPage, approve, connectedSites, disconnect } from "./connect"
 import { isUniqueViolation } from "./d1"
 import { siteUrl, type Env, type ExecutionContext } from "./env"
 import { underRateLimit, runAfterResponse, clientIp, json, readForm } from "./http"
@@ -48,6 +52,7 @@ import {
 const COOKIE = "__Host-partner_session"
 const TOKEN = new RegExp(`^${TOKEN_PATTERN}$`)
 const LINK_PATH = new RegExp(`^/portal/login/(${TOKEN_PATTERN})$`)
+const CONNECT_PATH = new RegExp(`^/portal/connect/(${TOKEN_PATTERN})$`)
 const LOGIN_LINK_TTL = 15 * MINUTE_MS
 /** Minimum gap between sign-in emails. Under LOGIN_LINK_TTL, so a working link is always in the inbox. */
 const SIGN_IN_EMAIL_GAP = 5 * MINUTE_MS
@@ -128,6 +133,9 @@ export async function handlePortal(req: Request, env: Env, ctx: ExecutionContext
   const link = LINK_PATH.exec(path)?.[1]
   if (link) return req.method === "GET" ? confirmPage(link) : useLink(env, ctx, link)
   if (req.method === "POST" && path === "/portal/logout") return logout(req, env)
+  // The link is what approves, as a sign-in link is what signs in.
+  const asked = CONNECT_PATH.exec(path)?.[1]
+  if (asked) return req.method === "GET" ? approvalPage(env, asked) : approve(env, asked)
 
   const partner = await currentPartner(req, env)
   if (!partner) return req.method === "GET" ? redirect("/portal/login") : new Response("Forbidden", { status: 403 })
@@ -145,6 +153,10 @@ export async function handlePortal(req: Request, env: Env, ctx: ExecutionContext
     if (path === "/portal/account") return saveAccount(env, ctx, url.origin, partner, field)
     if (path === "/portal/feed-token") return newFeedToken(env, partner, field("label"))
     if (path === "/portal/feed-token/revoke") return revokeFeedToken(env, partner, field("ref"))
+    if (path === "/portal/connect/revoke")
+      return (await disconnect(env, partner.id, field("ref")))
+        ? back("/portal/account", "msg", "Disconnected. That site can no longer read your earnings.")
+        : back("/portal/account", "err", "That site was already disconnected.")
   }
   return new Response("Not found", { status: 404 })
 }
@@ -288,7 +300,9 @@ async function useLink(env: Env, ctx: ExecutionContext, token: string): Promise<
         accountChangedEmail(
           link.email,
           link.name,
-          [`Sign-in email: now ${link.new_email} (other devices were signed out, and feed tokens revoked)`],
+          [
+            `Sign-in email: now ${link.new_email} (other devices were signed out, feed tokens revoked and connected sites disconnected)`,
+          ],
           env.ADMIN_EMAIL,
         ),
       ),
@@ -296,7 +310,7 @@ async function useLink(env: Env, ctx: ExecutionContext, token: string): Promise<
   }
   return redirect(
     changed
-      ? `/portal/account?msg=${encodeURIComponent(`Your sign-in email is now ${link.new_email}. Other devices were signed out, and any feed tokens revoked: make new ones below.`)}`
+      ? `/portal/account?msg=${encodeURIComponent(`Your sign-in email is now ${link.new_email}. Other devices were signed out, any feed tokens revoked and any connected sites disconnected.`)}`
       : "/portal",
     { "Set-Cookie": sessionCookie(session.token, SESSION_TTL / 1000) },
   )
@@ -597,7 +611,8 @@ ${list}
 <form class="stack" method="post" action="/portal/feed-token">
   <label>A new token, named for what will use it <input name="label" required maxlength="${FEED_TOKEN_LABEL_MAX}" placeholder="My dashboard"></label>
   <button class="secondary">Create a token</button>
-</form>`,
+</form>
+${await connectedSites(env, partner.id)}`,
   )
 }
 

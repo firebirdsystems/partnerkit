@@ -10,6 +10,15 @@ the template's `npm run deploy` applies it before the new code goes up.
 
 ## Unreleased
 
+- `connect` in the program config names sites that may ask your partners to
+  show them their earnings, like `["https://partnerkit.net"]`. A site reads
+  nothing until a partner approves it from an email your program sends, and
+  then only that partner's `/feed/v1/summary`. Partners see and disconnect
+  their sites on the portal's Account page. A change of sign-in email, and
+  disabling a partner, end them as they do feed tokens. `spec/README.md` has
+  the details under "Connect". Off unless you set it.
+- **Database:** `schema/0002_grants.sql` adds the tables `grants` and
+  `grant_requests`. The template's `npm run deploy` applies it.
 - The template has an `AGENTS.md` for coding agents: what to ask, what to
   leave to you, and how to check each part. Its README has prompts to start
   one with.

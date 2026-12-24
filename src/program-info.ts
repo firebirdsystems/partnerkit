@@ -10,8 +10,9 @@
  * what the program has paid out if the config sets showTotals (see totals.ts).
  */
 
-import { cookieDays, offeredProducts, program, programPath, secretName } from "./config"
+import { connectSites, cookieDays, offeredProducts, program, programPath, secretName } from "./config"
 import { siteUrl, type Env } from "./env"
+import { CONNECT_PATH } from "./connect"
 import { underRateLimit, clientIp, json } from "./http"
 import { DAY_MS, now } from "./time"
 import { publicTotals } from "./totals"
@@ -67,6 +68,7 @@ async function description(env: Env, origin: string) {
       terms: { rate_bps: p.terms.rateBps, months: p.terms.months, hold_days: p.terms.holdDays },
     })),
     ...(totals && { totals }),
+    ...(connectSites().length > 0 && { connect: { url: `${origin}${CONNECT_PATH}`, sites: connectSites() } }),
   }
 }
 

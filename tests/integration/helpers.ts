@@ -25,6 +25,8 @@ export async function resetDb() {
   const tables = [
     "events",
     "heartbeats",
+    "grants",
+    "grant_requests",
     "feed_tokens",
     "sessions",
     "email_change_requests",

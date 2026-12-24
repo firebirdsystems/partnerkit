@@ -115,6 +115,22 @@ export function confirmEmailEmail(to: string, name: string, link: string): Messa
   }
 }
 
+/** Asks a partner whether a site may read their earnings. `host` is the site's, from the config. */
+export function connectEmail(to: string, name: string, host: string, link: string): Message {
+  const { company } = program()
+  return {
+    to,
+    subject: `${host} asked to show your ${company} earnings`,
+    paragraphs: [
+      `Hi ${name},`,
+      `Someone signed in at ${host} with this email address asked it to show what you've earned as a ${company} partner. If that was you, open this link and approve. It works once, within 24 hours.`,
+      { url: link, label: "Review the request" },
+      `${host} would be able to read your earnings totals here and nothing else. It can't change your account, and it sees no customer. You can disconnect it at any time on your portal's Account page.`,
+      "If you didn't ask for this, ignore this email and nothing is shared.",
+    ],
+  }
+}
+
 /** Tells the partner's contact address (or the admin) of a change: sign-in email, PayPal email, a new feed token. */
 export function accountChangedEmail(to: string, name: string, changes: string[], replyTo?: string): Message {
   return {

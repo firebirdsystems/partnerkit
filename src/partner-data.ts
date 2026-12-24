@@ -300,7 +300,8 @@ export async function liveCode(env: Env, partnerId: number): Promise<string | nu
 
 /**
  * Statements for one db.batch that end a partner's access: every session and
- * login link, and with feedAt every live feed token (revoked at that time).
+ * login link, and with feedAt every live feed token (revoked at that time) and
+ * every grant to a site, approved or waiting.
  * keepLink leaves one link alone. With onlyIfSpent, nothing is revoked unless
  * that session spent that link, so these can run in the same batch as the spend.
  */
@@ -323,6 +324,8 @@ export function revokeAccess(
           db
             .prepare(`UPDATE feed_tokens SET revoked_at = ? WHERE partner_id = ? AND revoked_at IS NULL${guard}`)
             .bind(opts.feedAt, partnerId, ...guardBinds),
+          db.prepare(`DELETE FROM grants WHERE partner_id = ?${guard}`).bind(partnerId, ...guardBinds),
+          db.prepare(`DELETE FROM grant_requests WHERE partner_id = ?${guard}`).bind(partnerId, ...guardBinds),
         ]
       : []),
   ]

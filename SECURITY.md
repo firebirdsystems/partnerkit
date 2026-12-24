@@ -26,6 +26,10 @@ The latest release. Before 1.0, older releases are not patched.
 - Signing in as a partner without their emailed link, or keeping access
   after it is revoked
 - Learning a customer's identity through the portal or the feed
+- A site named in `connect` reading a partner who hasn't approved it, reading
+  more than that partner's summary, or learning from its answers who is a
+  partner
+- A site not named in `connect` getting an approval email sent
 - Learning sales figures from the public description or status endpoints,
   beyond what `spec/README.md` says they show
 
@@ -33,5 +37,7 @@ The latest release. Before 1.0, older releases are not patched.
 
 Each company runs its own copy on its own Cloudflare and Stripe accounts.
 Their Access policy, their secrets and who they approve as a partner are
-theirs. A weakness in one company's setup is that company's to hear about,
+theirs. So is which sites they name in `connect`: a named site, or anyone
+holding its signing key, can send each partner a few approval emails a day
+and read the partners who approve. A weakness in one company's setup is that company's to hear about,
 not a flaw in this software, unless the documented setup leads to it.

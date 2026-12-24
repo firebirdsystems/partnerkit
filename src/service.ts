@@ -5,7 +5,8 @@
  *   POST /webhooks/<product id>    Stripe events from that product's Stripe account
  *   GET|POST /admin/*              Admin, behind Cloudflare Access
  *   GET|POST /portal/*             The partner portal, behind a magic-link login
- *   GET /feed/v1/*                 The partner feed, behind a bearer token
+ *   GET /feed/v1/*                 The partner feed, behind a bearer token or a site's grant
+ *   POST|DELETE /connect/v1/grants A site the config allows asking a partner, or giving a grant up
  *   POST /apply                    The application form on the program page
  *   GET /.well-known/partner-program.json, partner-program-status.json
  *                                  The program's public description and status
@@ -21,6 +22,7 @@
 import { handleAdmin } from "./admin"
 import { handleApply } from "./apply"
 import { sweep } from "./commissions"
+import { CONNECT_PATH, clearGrants, handleConnect } from "./connect"
 import type { Env, ExecutionContext } from "./env"
 import { json } from "./http"
 import { handleFeed } from "./feed"
@@ -38,6 +40,7 @@ function fixedRoute(req: Request, env: Env, ctx: ExecutionContext): Response | P
   if (pathname === "/admin" || pathname.startsWith("/admin/")) return handleAdmin(req, env)
   if (pathname === "/portal" || pathname.startsWith("/portal/")) return handlePortal(req, env, ctx)
   if (pathname.startsWith("/feed/v1/")) return handleFeed(req, env, ctx)
+  if (pathname === CONNECT_PATH) return handleConnect(req, env, ctx)
   if (req.method === "POST" && pathname === "/apply") return handleApply(req, env, ctx)
   if (isProgramInfo(pathname)) return handleProgramInfo(req, env)
   return null
@@ -68,6 +71,7 @@ const worker = {
       const n = await sweep(env)
       if (n > 0) console.log(`[sweep] ${n} commission(s) now payable`)
       await sweepRan(env)
+      await clearGrants(env)
     } catch (err) {
       console.error("[sweep] failed:", (err as Error).message)
       throw err

@@ -7,14 +7,16 @@
  *                              next_since from the previous pull's first page)
  *   DELETE /feed/v1/token      Revokes the token the request carries
  *
- * Authorization: Bearer <token>, created on the portal's Account page. The
- * feed carries what the portal shows: no customer or Stripe ids. Amounts are
+ * Authorization: Bearer <token>, created on the portal's Account page. A site
+ * the partner has connected (connect.ts) reads the summary, and only that, with
+ * a request it has signed that names its grant. The feed carries what the portal shows: no customer or Stripe ids. Amounts are
  * in the currency's smallest unit. A change to any field would be /feed/v2/.
  */
 
 import { productName } from "./config"
 import type { Env, ExecutionContext } from "./env"
 import { underRateLimit, runAfterResponse, clientIp, json } from "./http"
+import { isSigned, siteRequest } from "./signed"
 import { MINUTE_MS, now } from "./time"
 import { TOKEN_PATTERN, base64url, base64urlBytes, sha256Hex } from "./tokens"
 import { monthStart, productSummaries, referralsFor, type Referral } from "./partner-data"
@@ -40,6 +42,7 @@ export async function handleFeed(req: Request, env: Env, ctx: ExecutionContext):
   const refuse = async () =>
     (await underRateLimit(env.FEED_LIMITER, `ip:${clientIp(req)}`)) ? unauthorized() : tooMany()
 
+  if (isSigned(req)) return grantFeed(req, env, ctx, url, refuse, tooMany)
   const token = BEARER.exec(req.headers.get("Authorization") ?? "")?.[1]
   if (!token) return refuse()
   const hash = await sha256Hex(token)
@@ -75,6 +78,49 @@ export async function handleFeed(req: Request, env: Env, ctx: ExecutionContext):
     return "error" in result ? json(result, 400, headers) : json(result, 200, headers)
   }
   return json({ error: "Not found." }, 404)
+}
+
+/** The summary for a site's signed request, if the partner it names a grant of has approved it. */
+async function grantFeed(
+  req: Request,
+  env: Env,
+  ctx: ExecutionContext,
+  url: URL,
+  refuse: () => Promise<Response>,
+  tooMany: () => Response,
+): Promise<Response> {
+  const headers = { "Cache-Control": "no-store" }
+  const signed = await siteRequest(req)
+  if (signed === "unreachable") {
+    // Limited like a bad token: whether this is one can't be told without the keys.
+    return (await underRateLimit(env.FEED_LIMITER, `ip:${clientIp(req)}`))
+      ? json({ error: "The site's keys couldn't be fetched." }, 503, headers)
+      : tooMany()
+  }
+  if (signed === "refused" || !signed.grant) return refuse()
+  if (url.pathname !== "/feed/v1/summary")
+    return json({ error: "A grant reads /feed/v1/summary and nothing else." }, 403, headers)
+  const hash = await sha256Hex(signed.grant)
+  // Before the lookup, so asking about a grant that isn't live is limited too.
+  if (!(await underRateLimit(env.FEED_LIMITER, `grant:${hash}`))) return tooMany()
+  const grant = await env
+    .DB!.prepare(
+      `SELECT g.partner_id, g.last_used_at FROM grants g JOIN partners p ON p.id = g.partner_id
+       WHERE g.id_hash = ? AND g.site = ? AND p.status = 'active'`,
+    )
+    .bind(hash, signed.site)
+    .first<{ partner_id: number; last_used_at: string | null }>()
+  // The same for a grant still waiting, one that has ended and one that never was.
+  if (!grant) return json({ error: "No live grant." }, 403, headers)
+  // The portal shows only the day a site last read, so one write a day is enough.
+  if (grant.last_used_at?.slice(0, 10) !== now().slice(0, 10)) {
+    runAfterResponse(
+      ctx,
+      "[feed] grant last_used_at update",
+      env.DB!.prepare("UPDATE grants SET last_used_at = ? WHERE id_hash = ?").bind(now(), hash).run(),
+    )
+  }
+  return json(await summary(env, grant.partner_id), 200, headers)
 }
 
 async function summary(env: Env, partnerId: number) {

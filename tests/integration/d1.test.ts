@@ -28,6 +28,8 @@ describe("the schema on D1", () => {
       "email_change_requests",
       "events",
       "feed_tokens",
+      "grant_requests",
+      "grants",
       "heartbeats",
       "login_links",
       "partner_rates",

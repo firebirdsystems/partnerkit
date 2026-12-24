@@ -310,7 +310,7 @@ describe("editing", () => {
     const id = withFeedTokens()
     const res = await t.post(`/admin/partners/${id}/edit`, { name: "Sarah", email: "new@example.com" })
     expect(location(res).msg).toBe(
-      "Saved. The new email applies at once; their sessions, sign-in links and feed tokens were revoked, so they sign in afresh with it and make new tokens.",
+      "Saved. The new email applies at once; their sessions, sign-in links, feed tokens and connected sites were revoked, so they sign in afresh with it and set those up again.",
     )
     expect(liveFeedTokens()).toEqual([{ token_hash: "o" }])
   })
@@ -373,7 +373,7 @@ describe("status", () => {
     expect(location(res)).toEqual({
       path: `/admin/partners/${id}`,
       err: null,
-      msg: "Disabled. Their sessions and feed token are revoked, and new sales naming their codes are ignored.",
+      msg: "Disabled. Their sessions, feed tokens and connected sites are revoked, and new sales naming their codes are ignored.",
     })
     expect(one("SELECT status FROM partners WHERE id = ?", id)).toEqual({ status: "disabled" })
     expect(one("SELECT status FROM partners WHERE id = ?", other)).toEqual({ status: "active" })
@@ -392,7 +392,7 @@ describe("status", () => {
     const res = await t.post(`/admin/partners/${id}/status`, { status: "active" })
     expect(location(res)).toEqual({
       path: `/admin/partners/${id}`,
-      msg: "Re-enabled. They sign in afresh, and need a new feed token.",
+      msg: "Re-enabled. They sign in afresh, and set up any feed token or connected site again.",
       err: null,
     })
     expect(one("SELECT status FROM partners")).toEqual({ status: "active" })

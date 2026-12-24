@@ -86,6 +86,11 @@ The JSON feed and the two public documents are specified in
 [`spec/`](spec/), with JSON Schemas. The feed is versioned in its path
 (`/feed/v1/`): its fields don't change within a version.
 
+`connect` in the program config names sites that may ask your partners to
+show them their earnings, such as partnerkit.net, where a partner sees every
+program they belong to in one place. A site reads nothing until the partner
+approves it from an email your program sends. Off unless you set it.
+
 ## Security
 
 See [SECURITY.md](SECURITY.md) for how to report a problem.
