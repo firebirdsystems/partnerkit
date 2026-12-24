@@ -46,8 +46,21 @@ export interface ProductConfig {
   item?: string
   /** A sentence added to this product's terms in the portal. */
   termsNote?: string
+  /**
+   * Up to 5 more pieces of wording a partner can copy, each shown on their links page with their link after it:
+   * a social post, a line for a video description. The blurb is the first; these follow it.
+   */
+  samples?: string[]
   /** Hides the product from partners. Sales that name a partner's code still earn. One product must stay listed. */
   unlisted?: boolean
+}
+
+/** What partners may use to promote you, shown on their links page. */
+export interface MaterialsConfig {
+  /** A sentence or two on using them, like "Use the logo as it is, on white or black." */
+  note?: string
+  /** Up to 20 files to download, each an https address with a label: logos, screenshots, a brand guide. */
+  files?: { label: string; url: string }[]
 }
 
 /** Colors as "#rrggbb". Any you leave out keep the scheme's own. */
@@ -110,6 +123,13 @@ export interface ProgramConfig {
    * payouts are added a whole month or more at a time, once they went to at least 5 partners. Default: false.
    */
   showTotals?: boolean
+  /**
+   * Emails ADMIN_EMAIL what is waiting: applications, payouts due, and sales that named a partner or a product
+   * and weren't recorded. At most once a week, from the daily run, and not when there is nothing. Default: true.
+   */
+  weeklySummary?: boolean
+  /** Logos and other files partners may use, and a note on using them, on the portal's links page. */
+  materials?: MaterialsConfig
   /** Colors, logo and CSS for the portal, the admin and the built-in program page. Emails take the logo and accent. */
   look?: LookConfig
   /**
@@ -163,6 +183,9 @@ export function checkProgram(config: ProgramConfig): ProgramConfig {
     fail("minimumPayout must be a whole number, 1 or more")
   if (config.showTotals !== undefined && typeof config.showTotals !== "boolean")
     fail("showTotals must be true or false")
+  if (config.weeklySummary !== undefined && typeof config.weeklySummary !== "boolean")
+    fail("weeklySummary must be true or false")
+  if (config.materials !== undefined) checkMaterials(config.materials, fail)
   if (config.look !== undefined) checkLook(config.look, fail)
   if (config.connect !== undefined) {
     // Compared with a signed request's issuer as text, so each must be exactly an origin.
@@ -210,10 +233,39 @@ export function checkProgram(config: ProgramConfig): ProgramConfig {
       fail(`${at}.item must be a word or two, or omitted`)
     if (p.termsNote !== undefined && (typeof p.termsNote !== "string" || !p.termsNote.trim()))
       fail(`${at}.termsNote must be a sentence, or omitted`)
+    if (
+      p.samples !== undefined &&
+      (!Array.isArray(p.samples) ||
+        p.samples.length > MAX_SAMPLES ||
+        !p.samples.every((s) => typeof s === "string" && s.trim()))
+    )
+      fail(`${at}.samples must be a list of up to ${MAX_SAMPLES} pieces of text`)
   }
   // The welcome email and the links page need something to promote.
   if (ids.every((id) => config.products[id]!.unlisted)) fail("at least one product must not be unlisted")
   return config
+}
+
+const MAX_SAMPLES = 5
+const MAX_FILES = 20
+
+function checkMaterials(materials: MaterialsConfig, fail: (what: string) => never) {
+  if (typeof materials !== "object" || materials === null || Array.isArray(materials))
+    fail("materials must be an object")
+  for (const key of Object.keys(materials))
+    if (key !== "note" && key !== "files") fail(`materials.${key} is not a setting`)
+  if (materials.note !== undefined && (typeof materials.note !== "string" || !materials.note.trim()))
+    fail("materials.note must be a sentence or two, or omitted")
+  if (materials.files === undefined) return
+  if (!Array.isArray(materials.files) || materials.files.length > MAX_FILES)
+    fail(`materials.files must be a list of up to ${MAX_FILES} files`)
+  materials.files.forEach((file, i) => {
+    const at = `materials.files[${i}]`
+    if (typeof file !== "object" || file === null) fail(`${at} must be an object with a label and a url`)
+    if (typeof file.label !== "string" || !file.label.trim() || file.label.length > 80 || CONTROL.test(file.label))
+      fail(`${at}.label must be one line of up to 80 characters`)
+    if (!httpsUrl(file.url)) fail(`${at}.url must be an https URL`)
+  })
 }
 
 function checkLook(look: LookConfig, fail: (what: string) => never) {

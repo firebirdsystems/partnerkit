@@ -14,7 +14,8 @@
  *                                  The built-in program page, served only when the config's
  *                                  site is this service. programPath defaults to "/partners".
  *   GET /                          Redirects to /portal
- *   (daily cron)                   Held commissions past their hold become payable
+ *   (daily cron)                   Held commissions past their hold become payable; once a week,
+ *                                  the owner is emailed what is waiting for them
  *   PartnerLookup (RPC entrypoint) Which partner a ?ref= code names, for product sites
  *                                  over a service binding
  */
@@ -30,6 +31,7 @@ import { handlePortal } from "./portal"
 import { handleProgramInfo, isProgramInfo, sweepRan } from "./program-info"
 import { handleProgramPage, isProgramPage, warnIfPageShadowed } from "./program-page"
 import { handleWebhook, settleRefundTotals } from "./stripe"
+import { sendSummary } from "./summary"
 
 /** The response for one of the service's fixed routes, which take precedence over the program page, or null. */
 function fixedRoute(req: Request, env: Env, ctx: ExecutionContext): Response | Promise<Response> | null {
@@ -76,6 +78,8 @@ const worker = {
       console.error("[sweep] failed:", (err as Error).message)
       throw err
     }
+    // After the sweep, so it counts what has just become payable. It logs its own errors.
+    await sendSummary(env)
   },
 }
 

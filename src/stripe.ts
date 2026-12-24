@@ -20,7 +20,9 @@ import {
   disputeTakes,
   isActivePartnerCode,
   dropPromotionCredit,
+  clearUnrecorded,
   keepPromotionCredit,
+  noteUnrecorded,
   promotionCredit,
   recordRefundFailure,
   recordSale,
@@ -227,7 +229,10 @@ function saleVerdict(env: Env, product: Product, named: string | null): Verdict 
  * An event, even a resent one, carries the metadata from when it was created.
  * So before giving up on a sale, the metadata is re-read from Stripe (`path`
  * is the subscription or session) in case it was set or fixed since. A product
- * without a stripeAccount does this only if it has a key.
+ * without a stripeAccount does this only if it has a key. `noteAs` is the id the
+ * sale would be recorded under, for the admin's list of sales not recorded, or
+ * null for a sale no link's code named: one that only carries a discount may be
+ * nobody's, and what its promotion code is isn't read for another product's sale.
  */
 async function isOurSale(
   env: Env,
@@ -235,6 +240,7 @@ async function isOurSale(
   metadata: unknown,
   what: string,
   path: string | null,
+  noteAs: string | null,
 ): Promise<boolean> {
   let verdict = saleVerdict(env, product, referralProduct(metadata))
   if (verdict.take) return true
@@ -243,7 +249,10 @@ async function isOurSale(
     verdict = saleVerdict(env, product, referralProduct(await currentMetadata(env, product, path)))
     if (verdict.take) return true
   }
-  if (verdict.problem !== null) console.warn(`[stripe:${product}] ${what} was not recorded: it ${verdict.problem}`)
+  if (verdict.problem !== null) {
+    console.warn(`[stripe:${product}] ${what} was not recorded: it ${verdict.problem}`)
+    await noteUnrecorded(env, product, noteAs, `it ${verdict.problem}`)
+  }
   return false
 }
 
@@ -553,6 +562,8 @@ async function subscriptionInvoice(
   const id = str(invoice.id)
   const paid = num(invoice.amount_paid)
   if (!id || paid === null) return "ignored"
+  // This delivery decides afresh whether the sale is listed as not recorded.
+  await clearUnrecorded(env, id, product)
 
   // The line the payment is for gives the plan name and period. It isn't
   // always the first: a mid-cycle plan change can put a proration credit for
@@ -592,6 +603,7 @@ async function subscriptionInvoice(
       details?.metadata,
       `invoice ${id}`,
       subscription && `subscriptions/${encodeURIComponent(subscription)}`,
+      linked && paid > 0 ? id : null,
     ))
   )
     return OTHER_PRODUCT
@@ -717,9 +729,11 @@ async function checkoutSession(
   const paymentIntent = idOf(session.payment_intent)
   const total = num(session.amount_total)
   if (!paymentIntent || total === null || total <= 0) return "ignored"
+  // This delivery decides afresh whether the sale is listed as not recorded.
+  await clearUnrecorded(env, paymentIntent, product)
+  const stamped = normalizeCode(obj(session.metadata)?.referral_code)
   const linked =
-    normalizeCode(obj(session.metadata)?.referral_code) ??
-    (productConfig(product)?.codeIn === "metadata" ? null : normalizeCode(session.client_reference_id))
+    stamped ?? (productConfig(product)?.codeIn === "metadata" ? null : normalizeCode(session.client_reference_id))
   const discounted = productConfig(product)?.promotionCodes === true && sessionDiscounted(session)
   if (!linked && !discounted) return "no code"
   const sessionId = str(session.id)
@@ -731,6 +745,7 @@ async function checkoutSession(
       session.metadata,
       `checkout session ${sessionId ?? "(no id)"}`,
       sessionId && `checkout/sessions/${encodeURIComponent(sessionId)}`,
+      linked ? paymentIntent : null,
     ))
   )
     return OTHER_PRODUCT
@@ -744,6 +759,7 @@ async function checkoutSession(
     id: paymentIntent,
     product,
     ...credit,
+    codeFromReference: credit.promotionCode === null && !stamped,
     plan: capitalize(productConfig(product)?.item || "purchase"),
     customerRef: idOf(session.customer),
     chargeId: null,

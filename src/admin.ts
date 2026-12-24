@@ -5,6 +5,9 @@
  *   GET  /admin/partners/:id             One partner: codes, commissions (with customer refs), payouts
  *   GET  /admin/payouts                  Payable balances and the record-payout form
  *   GET  /admin/reversed                 Reversed rows and adjustments
+ *   GET  /admin/unrecorded               Sales that named a partner or a product and weren't recorded
+ *   GET  /admin/year[?year=]             What each partner was paid in a calendar year
+ *   GET  /admin/year.csv[?year=]         The same, as a file
  *   POST /admin/partners                 Add an active partner with a code
  *   POST /admin/partners/:id/approve     Approve an application with a code
  *   POST /admin/partners/:id/decline
@@ -30,6 +33,8 @@ import { DAY_MS, now } from "./time"
 import { fromUnits } from "./money"
 import { back, banner, day, esc, money, page, percent, percentNumber, stateLabel, table } from "./html"
 import { REQUESTED_CLASH, liveCode, revokeAccess, sendLoginLink, type PartnerRow } from "./partner-data"
+import { csv, toSpreadsheetNumber } from "./portal"
+import { UNRECORDED_DAYS, rememberOrigin, type UnrecordedRow } from "./summary"
 
 /** The welcome email's link lasts a week: a new partner may not read it right away. */
 const WELCOME_LINK_TTL = 7 * DAY_MS
@@ -46,6 +51,8 @@ const NAV: [string, string][] = [
   ["/admin", "Partners"],
   ["/admin/payouts", "Payouts"],
   ["/admin/reversed", "Reversed"],
+  ["/admin/unrecorded", "Not recorded"],
+  ["/admin/year", "By year"],
 ]
 
 const render = (title: string, body: string) =>
@@ -64,6 +71,10 @@ export async function handleAdmin(req: Request, env: Env): Promise<Response> {
 
   if (req.method === "GET") {
     const flash = banner(req, url)
+    await rememberOrigin(env, url.origin)
+    if (path === "/admin/unrecorded") return unrecordedPage(env)
+    if (path === "/admin/year") return yearPage(env, url.searchParams.get("year"))
+    if (path === "/admin/year.csv") return yearCsv(env, url.searchParams.get("year"))
     if (path === "/admin") return overview(env, flash)
     if (path === "/admin/payouts") return payoutsPage(env, flash)
     if (path === "/admin/reversed") return reversedPage(env, flash)
@@ -411,6 +422,99 @@ async function reversedPage(env: Env, flash: string): Promise<Response> {
 <h1>Reversed and adjusted</h1>
 <p class="muted">Refunds, disputes, self-referrals and sales outside the commission window, and the clawbacks on commissions already paid out.</p>
 ${table(["Partner", "Paid", "Product", "Plan", "Amount", "State", "Stripe id", "Customer", "Note"], rows, [4])}`,
+  )
+}
+
+async function unrecordedPage(env: Env): Promise<Response> {
+  const { results } = await env
+    .DB!.prepare("SELECT * FROM unrecorded ORDER BY seen_at DESC LIMIT 300")
+    .all<UnrecordedRow>()
+  const rows = results.map((u) => [
+    esc(day(u.seen_at)),
+    esc(productName(u.product)),
+    `<code>${esc(u.sale)}</code>`,
+    u.code ? `<code>${esc(u.code.toUpperCase())}</code>` : `<span class="muted">—</span>`,
+    `<span style="white-space:normal">${esc(u.reason)}</span>`,
+  ])
+  return render(
+    "Not recorded",
+    `<h1>Sales not recorded</h1>
+<p class="muted">Sales in the last ${UNRECORDED_DAYS} days that named a partner or a product and earned nobody a commission: a code no partner has,
+a code an application that is still waiting asked for, or a sale that didn't say which product it was for. Fix the cause (add the code, approve the partner,
+set the product on the sale in Stripe), then resend the sale's event from Stripe: it is recorded and leaves this list.
+A sale with no code at all is not listed.</p>
+${table(["Seen", "Product", "Stripe id", "Code", "Why"], rows)}`,
+  )
+}
+
+interface YearRow {
+  id: number
+  name: string
+  email: string
+  paypal_email: string | null
+  currency: string
+  total: number
+  n: number
+}
+
+/** The years with a payout, newest first, and the one asked for: `asked` if it is a year, else the newest. */
+async function payoutYear(env: Env, asked: string | null): Promise<{ years: string[]; year: string }> {
+  const { results } = await env
+    .DB!.prepare("SELECT DISTINCT substr(paid_at, 1, 4) AS year FROM payouts ORDER BY year DESC")
+    .all<{ year: string }>()
+  const years = results.map((r) => r.year)
+  const year = asked && /^\d{4}$/.test(asked) ? asked : (years[0] ?? now().slice(0, 4))
+  return { years, year }
+}
+
+/** What each partner was paid in a calendar year, by currency. A payout is in the year of its date in UTC. */
+async function paidInYear(env: Env, year: string): Promise<YearRow[]> {
+  const { results } = await env
+    .DB!.prepare(
+      `SELECT p.id, p.name, p.email, p.paypal_email, o.currency, SUM(o.amount_cents) AS total, COUNT(*) AS n
+       FROM payouts o JOIN partners p ON p.id = o.partner_id
+       WHERE o.paid_at >= ?1 AND o.paid_at < ?2 GROUP BY p.id, o.currency ORDER BY p.name COLLATE NOCASE, p.id, o.currency`,
+    )
+    .bind(year, String(Number(year) + 1).padStart(4, "0"))
+    .all<YearRow>()
+  return results
+}
+
+async function yearPage(env: Env, asked: string | null): Promise<Response> {
+  const { years, year } = await payoutYear(env, asked)
+  const paid = await paidInYear(env, year)
+  const rows = paid.map((r) => [
+    `<a href="/admin/partners/${r.id}">${esc(r.name)}</a>`,
+    esc(r.email),
+    esc(r.paypal_email ?? ""),
+    String(r.n),
+    money(r.total, r.currency),
+  ])
+  const others = years.filter((y) => y !== year).map((y) => `<a href="/admin/year?year=${y}">${y}</a>`)
+  return render(
+    `Paid in ${year}`,
+    `<h1>Paid in ${esc(year)}</h1>
+<p class="muted">What you recorded as paid to each partner in the calendar year, for your tax reporting. A payout counts in the year of its date in UTC.
+The email addresses are the ones on file now.${others.length ? ` Other years: ${others.join(", ")}.` : ""}</p>
+${table(["Partner", "Email", "PayPal", "Payouts", "Paid"], rows, [3, 4])}
+${paid.length ? `<p><a href="/admin/year.csv?year=${esc(year)}">Download as a file</a></p>` : ""}`,
+  )
+}
+
+async function yearCsv(env: Env, asked: string | null): Promise<Response> {
+  const { year } = await payoutYear(env, asked)
+  return csv(
+    `partners-paid-${year}.csv`,
+    ["partner", "email", "paypal_email", "year", "currency", "payouts", "paid"],
+    (await paidInYear(env, year)).map((r) => [
+      r.name,
+      r.email,
+      r.paypal_email,
+      Number(year),
+      r.currency.toUpperCase(),
+      r.n,
+      toSpreadsheetNumber(r.total, r.currency),
+    ]),
   )
 }
 

@@ -13,12 +13,13 @@ stays in your own database.
   whatever order they arrive. Subscriptions and one-time sales, several
   products, several Stripe accounts. A partner can be credited by a Stripe
   promotion code as well as by a link.
-- **A partner portal.** Sign-in by emailed link, referral links, each
-  commission as it comes in (with no customer details), CSV export, and
-  tokens for a JSON feed.
+- **A partner portal.** Sign-in by emailed link, referral links with wording
+  to copy and your logos to download, each commission as it comes in (with
+  no customer details), CSV export, and tokens for a JSON feed.
 - **An admin** behind Cloudflare Access: applications, partners, per-partner
-  rates, and payouts recorded against what is payable. Partners get an email
-  when you record one.
+  rates, payouts recorded against what is payable, and what each partner was
+  paid in a year. Partners get an email when you record a payout, and you get
+  one a week when something is waiting for you.
 - **A program page** with your terms and an application form, served when
   the config's `site` is the service itself, for a company with no site of
   its own to put one on.

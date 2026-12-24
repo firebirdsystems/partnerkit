@@ -26,15 +26,37 @@ the template's `npm run deploy` applies it before the new code goes up.
   Checkout Sessions read (one-time): set the key first, since a discounted
   sale it can't read is retried, not recorded. Off unless you set it. The template's README
   has the details under "Promotion codes".
+- A weekly email to `ADMIN_EMAIL` says what is waiting for you: applications,
+  payouts due, and sales that named a partner or a product and weren't
+  recorded. The daily run sends it, at most once a week, and not at all when
+  there is nothing to do. `weeklySummary: false` in the program config turns
+  it off.
+- Admin has a "Not recorded" page: sales in the last 90 days that carried a
+  code no partner has, a code that an application still waiting asked for,
+  or a partner's code and no product where one was needed. Before, these were only in
+  the logs. Fixing the cause and resending the event from Stripe records the
+  sale and takes it off the page.
+- Admin has a "By year" page: what you recorded as paid to each partner in a
+  calendar year, by currency, with a CSV download, for tax reporting.
+- `materials` in the program config lists files partners may use (logos,
+  screenshots, a brand guide) with a note on using them, and `samples` on a
+  product adds up to 5 more pieces of wording to copy. Both appear on the
+  portal's links page.
 - `checkoutReferral` from `partnerkit/site` now sets `referral_product`
   whenever you pass it `product`, with or without a partner's code. Before,
   a checkout with no code named no product, so on a shared Stripe account a
   sale credited by a promotion code could not be recorded.
+- Approving a connection whose grant id another site's grant already has now
+  answers that the link has expired, not an error.
 - **Database:** `schema/0002_grants.sql` adds the tables `grants` and
-  `grant_requests`, and `schema/0003_promotion_codes.sql` adds the column
-  `commissions.promotion_code` and the table `promotion_credits`. The template's `npm run deploy` applies
-  them. If you deploy another way, apply them before the new code: without
-  `0003`, no sale is recorded, whether or not you use promotion codes.
+  `grant_requests`, `schema/0003_promotion_codes.sql` adds the column
+  `commissions.promotion_code` and the table `promotion_credits`, and
+  `schema/0004_owner_summary.sql` adds the tables `unrecorded` and
+  `settings`. The template's `npm run deploy` applies them. If you deploy
+  another way, apply them before the new code: without `0003`, no sale is
+  recorded, whether or not you use promotion codes. Without `0004`, sales
+  are recorded, and the weekly email, the "Not recorded" page and the
+  admin's link in emails don't work.
 - The template has an `AGENTS.md` for coding agents: what to ask, what to
   leave to you, and how to check each part. Its README has prompts to start
   one with.

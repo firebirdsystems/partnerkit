@@ -208,6 +208,74 @@ SVG, so give `emailLogo` a PNG or JPEG if your logo is one. `payoutSignOff`
 replaces the last line of the email a partner gets when you pay them. Without
 `look`, emails stay plain.
 
+## Wording and logos for partners
+
+The portal's links page gives a partner their link for each product and the
+product's `blurb` with the link after it, each with a Copy button. Two
+settings in `program.config.ts` add to it:
+
+```ts
+materials: {
+  note: "Use the logo as it is, on a white or black background.",
+  files: [
+    { label: "Logo (SVG)", url: "https://example.com/press/logo.svg" },
+    { label: "Screenshots (ZIP)", url: "https://example.com/press/screens.zip" },
+  ],
+},
+products: {
+  notes: {
+    // ...
+    samples: ["I've kept my team's notes in Example Notes for a year. A free month:"],
+  },
+},
+```
+
+`samples` is up to 5 more pieces of wording for a product, each shown with
+the partner's link after it, as the blurb is. `materials.files` is up to 20
+https addresses of files you host; the portal links to them and does not
+copy or show them. Either part of `materials` can be left out.
+
+## What needs you
+
+The admin's first page lists applications, and Payouts lists what is due.
+Two things keep you from having to look:
+
+- **A weekly email** to `ADMIN_EMAIL`, sent by the daily run: applications
+  waiting, payouts at or above the minimum, and sales that weren't recorded
+  since the last one. It comes at most once a week and not at all when there
+  is nothing to do. The link in it goes to the address you last opened the
+  admin at. `weeklySummary: false` in `program.config.ts` turns it off.
+- **Not recorded**, in the admin: sales in the last 90 days that named a
+  partner or a product and earned nobody a commission. That is a code no
+  partner has (a typo in a link you made by hand, or a code you gave out
+  before adding the partner), a code that an application you haven't
+  approved yet asked for, or, on a Stripe account two products share, a sale
+  with a partner's code that doesn't say which product it is for. Fix the
+  cause, then resend the sale's event from Stripe (Developers → Events → the
+  event → Resend): the sale is recorded and leaves the list. Each time a sale
+  is sent again it is looked at afresh, so it also leaves the list if it is
+  no longer refused for that reason.
+
+  Not listed: a sale with no code at all, the sale of a partner you
+  disabled, and a sale that carries only a discount and names no product,
+  which may be your own coupon and nobody's sale.
+
+  A subscription that started from a mistyped link is listed again at each
+  renewal, since each payment is a sale you could still record. The weekly
+  email leaves out a sale when an earlier one on the list has the same
+  product, reason and code, so it tells you once, not every month. It tells
+  you again if you resend the only such sale and it is still refused, or if
+  the next one comes after the earlier one has aged off the list.
+
+  If every sale of a one-time product shows up here with a code you don't
+  recognise, your checkout is putting an id of its own in
+  `client_reference_id`. Set `codeIn: "metadata"` on the product.
+
+**By year**, in the admin, totals what you recorded as paid to each partner in
+a calendar year, by currency, with a file to download. It is there for tax
+reporting, such as deciding who needs a 1099 in the US; it counts a payout in
+the year of its date in UTC, and it is a list of payments, not tax advice.
+
 ## Payouts and public totals
 
 A balance under $25 rolls over to the next month. `minimumPayout: 50` in

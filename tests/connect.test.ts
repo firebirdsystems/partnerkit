@@ -392,6 +392,17 @@ describe("POST /connect/v1/grants", () => {
     expect(h.email.sent).toHaveLength(2)
   })
 
+  it("approves nothing under a grant id another site's grant already has", async () => {
+    await ask()
+    const { id_hash } = h.db.raw.prepare("SELECT id_hash FROM grant_requests").get() as { id_hash: string }
+    const dan = h.addPartner({ email: "dan@example.com", code: "dann", name: "Dan" })
+    h.db.raw
+      .prepare("INSERT INTO grants (id_hash, partner_id, site, approved_at) VALUES (?, ?, 'https://other.example', ?)")
+      .run(id_hash, dan, new Date(NOW).toISOString())
+    expect((await h.post(approvalPath())).status).toBe(400)
+    expect(grants()).toMatchObject([{ partner_id: dan, site: "https://other.example" }])
+  })
+
   it("sends one partner five approval emails a day at most", async () => {
     for (let i = 0; i < ASKS_PER_DAY + 2; i++) {
       await ask()

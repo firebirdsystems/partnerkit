@@ -287,6 +287,58 @@ describe("checkProgram", () => {
       product({ promotionCodes: "yes" }),
       "products.widget.promotionCodes must be true or false",
     ],
+    ["samples that aren't a list", product({ samples: "Try it" }), "products.widget.samples must be a list of up to 5"],
+    ["a blank sample", product({ samples: ["Try it", " "] }), "products.widget.samples must be a list of up to 5"],
+    [
+      "six samples",
+      product({ samples: ["a", "b", "c", "d", "e", "f"] }),
+      "products.widget.samples must be a list of up to 5",
+    ],
+    [
+      "a weeklySummary that isn't true or false",
+      { ...acme(), weeklySummary: "no" as unknown as boolean },
+      "weeklySummary must be true or false",
+    ],
+    ["materials that are a list", { ...acme(), materials: [] as unknown as object }, "materials must be an object"],
+    [
+      "a materials setting that doesn't exist",
+      { ...acme(), materials: { logo: "x" } as unknown as object },
+      "materials.logo is not a setting",
+    ],
+    ["a blank materials note", { ...acme(), materials: { note: " " } }, "materials.note must be a sentence or two"],
+    [
+      "a file that isn't https",
+      { ...acme(), materials: { files: [{ label: "Logo", url: "http://acme.example/logo.svg" }] } },
+      "materials.files[0].url must be an https URL",
+    ],
+    [
+      "a file with a script address",
+      { ...acme(), materials: { files: [{ label: "Logo", url: "javascript:alert(1)" }] } },
+      "materials.files[0].url must be an https URL",
+    ],
+    [
+      "a file without a label",
+      { ...acme(), materials: { files: [{ label: "", url: "https://acme.example/logo.svg" }] } },
+      "materials.files[0].label must be one line",
+    ],
+    [
+      "a file label on two lines",
+      { ...acme(), materials: { files: [{ label: "a\nb", url: "https://acme.example/logo.svg" }] } },
+      "materials.files[0].label must be one line",
+    ],
+    [
+      "a file that is text",
+      { ...acme(), materials: { files: ["https://acme.example/logo.svg"] as unknown as [] } },
+      "materials.files[0] must be an object",
+    ],
+    [
+      "more than 20 files",
+      {
+        ...acme(),
+        materials: { files: Array.from({ length: 21 }, () => ({ label: "L", url: "https://acme.example/l.svg" })) },
+      },
+      "materials.files must be a list of up to 20 files",
+    ],
     ["an item that is a space", product({ item: " " }), "products.widget.item must be a word or two, or omitted"],
     ["an item that isn't text", product({ item: 5 }), "products.widget.item must be a word or two, or omitted"],
     ["a blank terms note", product({ termsNote: "  " }), "products.widget.termsNote must be a sentence, or omitted"],

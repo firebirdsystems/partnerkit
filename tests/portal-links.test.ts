@@ -38,6 +38,44 @@ const html = async (path: string) => (await get(path)).text()
 const title = (s: string) => `<title>${s} · Example Works Partners</title>`
 
 describe("your links", () => {
+  it("shows a product's sample wording with the partner's link after it", async () => {
+    const cadence = EXAMPLE.products.cadence!
+    configure({
+      ...EXAMPLE,
+      products: { ...EXAMPLE.products, cadence: { ...cadence, samples: ["I plan my week in <Cadence>: ", "Try it:"] } },
+    })
+    const page = await html("/portal/links")
+    expect(page).toMatch(
+      /<label class="muted" for="sample-0-0">More wording \(1\)<\/label>\s*<div class="copy"><textarea id="sample-0-0" readonly rows="4">I plan my week in &#60;Cadence&#62;: https:\/\/\S+ref=sarah<\/textarea><button type="button" data-copy="sample-0-0">Copy<\/button>/,
+    )
+    expect(page).toMatch(/<textarea id="sample-0-1" readonly rows="4">Try it: https:\/\/\S+ref=sarah</)
+    expect(page).not.toContain("sample-1-0")
+  })
+
+  it("lists the program's materials as links, with the note", async () => {
+    expect(await html("/portal/links")).not.toContain("Logos and other materials")
+    configure({
+      ...EXAMPLE,
+      materials: {
+        note: "Use the logo as it is, on white & black.",
+        files: [{ label: "Logo <SVG>", url: "https://works.example/press/logo.svg?a=1&b=2" }],
+      },
+    })
+    const page = await html("/portal/links")
+    expect(page).toContain("<h2>Logos and other materials</h2><p>Use the logo as it is, on white &#38; black.</p>")
+    expect(page).toContain(
+      `<ul><li><a href="https://works.example/press/logo.svg?a=1&#38;b=2" rel="noopener noreferrer" target="_blank">Logo &#60;SVG&#62;</a></li></ul>`,
+    )
+    expect(page.indexOf("Logos and other materials")).toBeLessThan(page.indexOf("<h2>The terms</h2>"))
+  })
+
+  it("shows a note without files, and files without a note", async () => {
+    configure({ ...EXAMPLE, materials: { note: "Ask us for a logo." } })
+    expect(await html("/portal/links")).toContain("<h2>Logos and other materials</h2><p>Ask us for a logo.</p>\n")
+    configure({ ...EXAMPLE, materials: { files: [{ label: "Logo", url: "https://works.example/logo.svg" }] } })
+    expect(await html("/portal/links")).toContain("<h2>Logos and other materials</h2><ul>")
+  })
+
   it("shows the code and a blurb with each product's link", async () => {
     const page = await html("/portal/links")
     expect(page).toContain(title("Your links"))

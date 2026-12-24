@@ -23,7 +23,7 @@
  */
 
 import { accountChangedEmail, confirmEmailEmail, loginLinkEmail, sendEmail } from "./email"
-import { programName, cookieDays, offeredProducts, productConfig, productName, programPath } from "./config"
+import { program, programName, cookieDays, offeredProducts, productConfig, productName, programPath } from "./config"
 import { approvalPage, approve, connectedSites, disconnect } from "./connect"
 import { isUniqueViolation } from "./d1"
 import { siteUrl, type Env, type ExecutionContext } from "./env"
@@ -419,19 +419,35 @@ async function linksPage(env: Env, partner: SessionPartner): Promise<Response> {
     url.searchParams.set("ref", code)
     const link = url.href
     const blurb = `${product.blurb} ${link}`.trim()
+    const samples = (product.samples ?? []).map((sample, n) => {
+      const id = `sample-${i}-${n}`
+      return `<label class="muted" for="${id}">More wording${product.samples!.length > 1 ? ` (${n + 1})` : ""}</label>
+<div class="copy"><textarea id="${id}" readonly rows="4">${esc(`${sample.trim()} ${link}`)}</textarea><button type="button" data-copy="${id}">Copy</button></div>`
+    })
     return `<div class="card"><h2>${esc(product.name)}</h2>
 <label class="muted" for="link-${i}">Link</label>
 <div class="copy"><input id="link-${i}" readonly value="${esc(link)}"><button type="button" data-copy="link-${i}">Copy</button></div>
 <label class="muted" for="blurb-${i}">For a newsletter or show notes</label>
 <div class="copy"><textarea id="blurb-${i}" readonly rows="4">${esc(blurb)}</textarea><button type="button" data-copy="blurb-${i}">Copy</button></div>
-</div>`
+${samples.join("\n")}</div>`
   })
+  const { note, files = [] } = program().materials ?? {}
+  // Plain links: the pages load no image from another site, so a file is opened, not shown.
+  const materials =
+    note || files.length
+      ? `<h2>Logos and other materials</h2>${note ? `<p>${esc(note)}</p>` : ""}${
+          files.length
+            ? `<ul>${files.map((f) => `<li><a href="${esc(f.url)}" rel="noopener noreferrer" target="_blank">${esc(f.label)}</a></li>`).join("")}</ul>`
+            : ""
+        }`
+      : ""
   return render(
     "Your links",
     `<h1>Your links</h1>
 <p>Your code is <code>${esc(code.toUpperCase())}</code>. Any page on ${products.length === 1 ? "the site" : products.length === 2 ? "either site" : "any of the sites"} works with <code>?ref=${esc(code)}</code> on the end,
 and a reader who arrives through your link is credited to you for ${cookieDays()} days.</p>
 <div class="cards">${sections.join("")}</div>
+${materials}
 <h2>The terms</h2>
 <ul>${[...terms.map(termsText), ...commonTerms(currencies.map((c) => c.currency))].map((t) => `<li>${esc(t)}</li>`).join("")}</ul>`,
   )
@@ -493,7 +509,7 @@ ${table(["Date", "Amount", "PayPal reference", "Covers"], rows, [1])}`,
 }
 
 /** A number written to the CSV as is, so a negative amount (a clawback) isn't escaped like a formula. */
-class Num {
+export class Num {
   constructor(readonly text: string) {}
 }
 
@@ -506,7 +522,7 @@ function csvCell(v: string | number | Num | null): string {
   return /[",\r\n]/.test(s) ? `"${s.replace(/"/g, '""')}"` : s
 }
 
-function csv(name: string, header: string[], rows: (string | number | Num | null)[][]): Response {
+export function csv(name: string, header: string[], rows: (string | number | Num | null)[][]): Response {
   const body = [header, ...rows].map((r) => r.map(csvCell).join(",")).join("\r\n") + "\r\n"
   return new Response(body, {
     headers: {
@@ -518,7 +534,7 @@ function csv(name: string, header: string[], rows: (string | number | Num | null
 }
 
 /** Minor units as a decimal in the currency's own units: 3000 usd → 30.00. */
-const toSpreadsheetNumber = (cents: number, currency: string) => new Num(toUnits(cents, currency))
+export const toSpreadsheetNumber = (cents: number, currency: string) => new Num(toUnits(cents, currency))
 
 async function referralsCsv(env: Env, partner: SessionPartner, url: URL): Promise<Response> {
   const rows = await referralsFor(env, partner.id, range(url))

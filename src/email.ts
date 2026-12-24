@@ -166,6 +166,19 @@ export function payoutEmail(
   }
 }
 
+/** The weekly summary to the owner. Each section is a heading line and its list. */
+export function summaryEmail(to: string, sections: string[], adminUrl: string | null): Message {
+  return {
+    to,
+    subject: `${programName()}: this week`,
+    paragraphs: [
+      ...sections,
+      ...(adminUrl ? [{ url: adminUrl, label: "Open the admin" }] : []),
+      "This summary comes at most once a week, and only when there is something to do. Set weeklySummary: false in the program config to stop it.",
+    ],
+  }
+}
+
 /**
  * A new application, sent to the admin. With `existing`, the email was already on
  * file and nothing was stored, so this email is the only record of the repeat.

@@ -116,6 +116,8 @@ export interface Sale {
   product: Product
   /** Already normalized by the caller. */
   code: string
+  /** Set when the code was read from a Checkout Session's client_reference_id, which a site may use for an id of its own. */
+  codeFromReference?: boolean
   plan: string
   /** Stripe customer id; the window is per customer. */
   customerRef: string | null
@@ -206,6 +208,54 @@ export async function promotionCredit(env: Env, product: Product, subscription: 
   return kept && { code: kept.code, promotionCode: kept.promotion_code }
 }
 
+/**
+ * Notes a sale that named a partner or a product and wasn't recorded, for the admin's page and the
+ * weekly summary. Never throws: the note must not fail the webhook, which answers as it would have.
+ */
+export async function noteUnrecorded(
+  env: Env,
+  product: Product,
+  sale: string | null,
+  reason: string,
+  code: string | null = null,
+): Promise<void> {
+  if (!sale) return
+  try {
+    await env
+      .DB!.prepare(
+        // Not a sale that is recorded: on one Stripe account, another product's endpoint may have taken it.
+        `INSERT INTO unrecorded (product, sale, reason, code, seen_at)
+         SELECT ?1, ?2, ?3, ?4, ?5 WHERE NOT EXISTS (SELECT 1 FROM commissions WHERE id = ?2)
+         ON CONFLICT (sale) DO UPDATE
+           SET product = excluded.product, reason = excluded.reason, code = excluded.code, seen_at = excluded.seen_at`,
+      )
+      .bind(product, sale, reason.slice(0, 300), code, now())
+      .run()
+  } catch (err) {
+    console.error(`[partners] the unrecorded sale ${sale} was not noted:`, (err as Error).message)
+  }
+}
+
+/**
+ * Takes a sale off the list of those not recorded: whatever product's endpoint noted it, or only the
+ * note `product`'s own endpoint left. Never throws, as noteUnrecorded doesn't.
+ *
+ * A sale's row is kept right by two rules, and nothing else clears one. Each delivery of a sale to a
+ * product's endpoint first drops that product's own note, and writes it again only if it still refuses
+ * the sale, so a note never outlives its reason. And a sale that reaches the ledger drops the note
+ * whoever left it, since on a shared Stripe account that may have been another product's endpoint.
+ */
+export async function clearUnrecorded(env: Env, sale: string, product?: Product): Promise<void> {
+  try {
+    await env
+      .DB!.prepare("DELETE FROM unrecorded WHERE sale = ?1 AND (?2 IS NULL OR product = ?2)")
+      .bind(sale, product ?? null)
+      .run()
+  } catch (err) {
+    console.error(`[partners] the unrecorded sale ${sale} was not cleared:`, (err as Error).message)
+  }
+}
+
 export type SaleOutcome =
   "recorded" | "self_referral" | "duplicate" | "unknown_code" | "inactive_partner" | "outside_window" | "no_program"
 
@@ -233,6 +283,14 @@ function split(cents: number, weights: number[]): number[] {
  * so a refund or dispute of one payment touches only what that payment earned.
  */
 export async function recordSale(env: Env, sale: Sale): Promise<SaleOutcome> {
+  const outcome = await saveSale(env, sale)
+  // Outside saveSale's batch, so a failure here (the table missing, say) loses no sale.
+  if (outcome === "recorded" || outcome === "self_referral" || outcome === "duplicate")
+    await clearUnrecorded(env, sale.id)
+  return outcome
+}
+
+async function saveSale(env: Env, sale: Sale): Promise<SaleOutcome> {
   const db = env.DB!
   const terms = productConfig(sale.product)?.terms
   const [owner, { results: existing }, first] = await Promise.all([
@@ -269,12 +327,29 @@ export async function recordSale(env: Env, sale: Sale): Promise<SaleOutcome> {
   }
   if (!owner) {
     console.warn(`[partners] ${sale.product} sale ${sale.id} has unknown code "${sale.code}"; ignored`)
+    // A partner has a code only once approved; until then it is the one their application asked for.
+    const applicant = await db
+      .prepare("SELECT 1 FROM partners WHERE status = 'pending' AND requested_code = ? LIMIT 1")
+      .bind(sale.code)
+      .first()
+    await noteUnrecorded(
+      env,
+      sale.product,
+      sale.id,
+      applicant
+        ? "an application that is still waiting asked for this code"
+        : sale.codeFromReference
+          ? 'no partner has this code. It came from client_reference_id: if your checkout puts an id of its own there, set codeIn: "metadata" on the product'
+          : "no partner has this code",
+      sale.code,
+    )
     return "unknown_code"
   }
   if (owner.status !== "active") {
     console.warn(
       `[partners] ${sale.product} sale ${sale.id} has code "${sale.code}", which belongs to a ${owner.status} partner; ignored`,
     )
+    // Not noted for the owner: disabling a partner was their own decision.
     return "inactive_partner"
   }
   if (!terms) return "no_program"

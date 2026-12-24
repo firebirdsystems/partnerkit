@@ -38,6 +38,8 @@ describe("the schema on D1", () => {
       "promotion_credits",
       "refund_failures",
       "sessions",
+      "settings",
+      "unrecorded",
     ])
   })
 

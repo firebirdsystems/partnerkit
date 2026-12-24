@@ -461,6 +461,30 @@ describe("promotion codes on a Stripe account that products share", () => {
     ])
   })
 
+  it("lists a discounted sale that names no product as not recorded only if a link's code named it", async () => {
+    stripe["subscriptions/sub_1"] = { metadata: {} }
+    stripe["subscriptions/sub_2"] = { metadata: {} }
+    stripe["checkout/sessions/cs_1"] = { metadata: {} }
+    // Only a discount: it may be the company's own coupon, and nobody's sale.
+    expect((await paidInvoice("club", invoice("in_1", null, { ...opening, ...stamped("sub_1") }))).body.outcome).toBe(
+      "other product",
+    )
+    const s = session(null, { client_reference_id: null, discounts: discounted("promo_1") })
+    expect((await completed("widget", s)).body.outcome).toBe("other product")
+    expect(warnings()).toHaveLength(2)
+    expect(allRows(db, "unrecorded")).toEqual([])
+    // A link's code as well: a partner is owed it once the product is named.
+    const linked = invoice("in_2", null, {
+      ...opening,
+      parent: { subscription_details: { subscription: "sub_2", metadata: { referral_code: "mike" } } },
+    })
+    expect((await paidInvoice("club", linked)).body.outcome).toBe("other product")
+    expect(allRows(db, "unrecorded")).toMatchObject([{ sale: "in_2", product: "club" }])
+    // A free first invoice would record nothing however it was fixed.
+    expect((await paidInvoice("club", { ...linked, id: "in_3", amount_paid: 0 })).body.outcome).toBe("other product")
+    expect(allRows(db, "unrecorded")).toHaveLength(1)
+  })
+
   it("reads and keeps nothing for another product's sale", async () => {
     delete env.STRIPE_KEY_CLUB
     delete env.STRIPE_KEY_WIDGET

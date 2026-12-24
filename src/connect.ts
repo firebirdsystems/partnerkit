@@ -186,12 +186,14 @@ export async function approve(env: Env, token: string): Promise<Response> {
   if (!request) return lapsed()
   // One transaction. The insert reads the link again, so of two presses at
   // once only the first approves. It takes the place of the partner's earlier
-  // grant to the site, and uses up every link they were sent for it.
+  // grant to the site, and uses up every link they were sent for it. A grant id
+  // someone else already holds (another site chose the same one) approves nothing.
   const stamp = now()
   const [{ meta }] = await db.batch([
     db
       .prepare(
         `INSERT INTO grants (id_hash, partner_id, site, approved_at) SELECT r.id_hash, r.partner_id, r.site, ?3 ${OPEN_REQUEST}
+           AND NOT EXISTS (SELECT 1 FROM grants g WHERE g.id_hash = r.id_hash AND (g.partner_id <> r.partner_id OR g.site <> r.site))
          ON CONFLICT (partner_id, site) DO UPDATE
            SET id_hash = excluded.id_hash, approved_at = excluded.approved_at, last_used_at = NULL`,
       )

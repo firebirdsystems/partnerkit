@@ -65,6 +65,15 @@ describe("two subscription products on one Stripe account", () => {
     expect(warnings()).toEqual(
       unnamed.map(([id]) => `[stripe:gym] invoice ${id} was not recorded: it has no metadata.referral_product`),
     )
+    // Kept for the admin's "Not recorded" page and the weekly summary.
+    expect(allRows(db, "unrecorded")).toMatchObject(
+      unnamed.map(([id]) => ({
+        product: "gym",
+        sale: id,
+        reason: "it has no metadata.referral_product",
+        code: null,
+      })),
+    )
   })
 
   it("doesn't record an invoice whose product isn't a subscription on the account", async () => {
