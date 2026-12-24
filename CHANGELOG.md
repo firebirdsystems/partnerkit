@@ -10,6 +10,8 @@ the template's `npm run deploy` applies it before the new code goes up.
 
 ## Unreleased
 
+## 0.3.0
+
 - `connect` in the program config names sites that may ask your partners to
   show them their earnings, like `["https://partnerkit.net"]`. A site reads
   nothing until a partner approves it from an email your program sends, and
@@ -27,8 +29,8 @@ the template's `npm run deploy` applies it before the new code goes up.
   before tax, the partner's rate when it was recorded, the commission, each
   refund, dispute or other adjustment since, and what it earns now. For an
   invoice settled by several payments, it shows the commission on the whole
-  invoice and this payment's share of it. It names
-  no customer, and leaves out the tax they paid.
+  invoice and this payment's share of it. It names no customer, and leaves
+  out the tax they paid.
 - The portal's Overview says how much of what a subscription earned came
   from new customers and how much from renewals, this month and in all. A
   renewal is a customer's payment after their first. The feed is unchanged.
