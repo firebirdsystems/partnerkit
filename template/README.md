@@ -17,6 +17,28 @@ plan, it sends only to addresses verified on your account, so partners would
 never get their sign-in links. To send through another service, see "Another
 email service".
 
+## Set up with a coding agent
+
+[`AGENTS.md`](AGENTS.md) tells a coding agent what to ask you, what to leave
+to you, and how to check its work. Open the agent in this folder and give it
+this:
+
+```text
+Read AGENTS.md and README.md in this folder, then help me set up my partner
+program. Ask me what you need to know before you change anything.
+```
+
+Your product's site is usually another project. Run `npm install partnerkit`
+there, open the agent in it, and give it this:
+
+```text
+Read AGENTS.md and README.md in node_modules/partnerkit/template. Then make
+this site carry a partner's code from ?ref= to the Stripe checkout. Show me
+where the checkout is made and what you plan to change first.
+```
+
+Or do it yourself, with the steps below.
+
 ## Set up
 
 1. **Install.** Rename `gitignore` to `.gitignore`, so secrets you put in

@@ -102,6 +102,13 @@ describe("the starter template", () => {
     for (const event of handled) expect(step, event).toContain(`\`${event}\``)
   })
 
+  it("names only helpers the package exports in the agent's instructions", () => {
+    const site = read("src/site.ts")
+    const named = new Set(read("template/AGENTS.md").match(/\b(?:capture|checkout|paymentLink)\w*Referral\b/g))
+    expect(named.size).toBe(4)
+    for (const name of named) expect(site, name).toMatch(new RegExp(`export (?:async )?function ${name}\\b`))
+  })
+
   // The quickstart installs the package from npm, so it must be publishable.
   it("depends on a package npm will publish", () => {
     expect(pkg).not.toHaveProperty("private")

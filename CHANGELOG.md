@@ -10,6 +10,10 @@ the template's `npm run deploy` applies it before the new code goes up.
 
 ## Unreleased
 
+- The template has an `AGENTS.md` for coding agents: what to ask, what to
+  leave to you, and how to check each part. Its README has prompts to start
+  one with.
+
 ## 0.2.0
 
 - `look` in the program config sets the colors, logo and CSS of the portal,
