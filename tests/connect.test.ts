@@ -289,9 +289,13 @@ describe("POST /connect/v1/grants", () => {
   })
 
   it("answers 503 without a database, and 405 to other methods", async () => {
-    expect((await signed("GET", GRANTS, { grant: GRANT })).status).toBe(405)
+    const wrong = await signed("GET", GRANTS, { grant: GRANT })
+    expect(wrong.status).toBe(405)
+    expect(await wrong.json()).toEqual({ error: "Method not allowed." })
     h.env = { ...h.env, DB: undefined }
-    expect((await ask()).status).toBe(503)
+    const res = await ask()
+    expect(res.status).toBe(503)
+    expect(await res.json()).toEqual({ error: "Not configured." })
   })
 
   it("emails an active partner a link, and stores the request as waiting", async () => {
@@ -320,6 +324,7 @@ describe("POST /connect/v1/grants", () => {
     const strangerAnswer = await ask({ email: "nobody@example.com", grant: OTHER })
     expect(strangerAnswer.status).toBe(partnerAnswer.status)
     expect(await strangerAnswer.text()).toBe(await partnerAnswer.text())
+    expect(console.error).not.toHaveBeenCalled()
     expect(h.email.sent).toHaveLength(1)
     expect(requests()).toHaveLength(1)
   })
@@ -541,7 +546,11 @@ describe("the approval link", () => {
     later(APPROVAL_TTL_MS - 1)
     expect((await h.call(approvalPath())).status).toBe(200)
     later(1)
-    expect((await h.call(approvalPath())).status).toBe(400)
+    const lapsed = await h.call(approvalPath())
+    expect(lapsed.status).toBe(400)
+    const html = await lapsed.text()
+    expect(html).toContain("<title>Connect · Example Works Partners</title>")
+    expect(html).toContain('<a href="/portal">Open the partner portal</a>')
     expect((await h.post(approvalPath())).status).toBe(400)
     expect(grants()).toEqual([])
   })
@@ -747,6 +756,13 @@ describe("ending a grant", () => {
     )
 
     configure({ ...EXAMPLE, connect: [SITE, "https://elsewhere.example"] })
+    // One connected: only the other is offered.
+    await ask({ grant: OTHER })
+    await h.post(approvalPath())
+    const one = await (await h.call("/portal/account", { cookie })).text()
+    expect(one).not.toContain(start)
+    expect(one).toContain(">Connect elsewhere.example</a></p>")
+    await signed("DELETE", GRANTS, { grant: OTHER })
     const two = await (await h.call("/portal/account", { cookie })).text()
     expect(two).toContain(
       `${start} · <a href="https://elsewhere.example/connect/start?program=partners.works.example">Connect elsewhere.example</a>`,

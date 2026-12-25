@@ -156,6 +156,21 @@ describe("new customers and renewals", () => {
     expect((await html("/portal")).match(/from renewals/g)).toHaveLength(2)
   })
 
+  it("explains renewals when only one of a product's currencies has any", async () => {
+    const example = program()
+    configure({ ...example, products: { harbor: example.products.harbor! } })
+    try {
+      insertCommission(h.db, { id: "pi_1", partner_id: id, customer_ref: "cus_1", paid_at: "2026-01-10T00:00:00.000Z" })
+      insertCommission(h.db, { id: "pi_2", partner_id: id, customer_ref: "cus_1", paid_at: "2026-02-10T00:00:00.000Z" })
+      insertCommission(h.db, { id: "pi_3", partner_id: id, customer_ref: "cus_2", currency: "eur" })
+      const page = await html("/portal")
+      expect(page.match(/from renewals/g)).toHaveLength(1)
+      expect(page).toContain("renewals are a customer's payments after their first")
+    } finally {
+      configure(example)
+    }
+  })
+
   it("says nothing of renewals in a program with no subscription", async () => {
     const example = program()
     configure({ ...example, products: { harbor: example.products.harbor! } })
@@ -200,6 +215,8 @@ describe("one commission", () => {
     expect(page).toContain("<p>Held until 2099-03-11, so that a refund or chargeback can settle first.")
     // The tax-included amount would say where the customer is.
     expect(page).not.toContain("123.45")
+    // Nothing has changed it.
+    expect(page).not.toContain("Changed by a refund")
     expect(page).not.toContain("Recorded under terms")
   })
 
@@ -244,7 +261,10 @@ describe("one commission", () => {
       state: "payable",
     })
     const page = await detail("pi_1")
-    expect(page).toContain(`in <a href="/portal/referrals?payout=${paid.id}">payout ${paid.id}</a>.</p>`)
+    const today = new Date().toISOString().slice(0, 10)
+    expect(page).toContain(
+      `<p>Paid out on ${today}, in <a href="/portal/referrals?payout=${paid.id}">payout ${paid.id}</a>.</p>`,
+    )
     expect(page).toContain(
       line(
         '2026-02-01: Refund <span class="muted">(refunded after this was paid out)</span> · <span class="state-payable">payable</span>',
@@ -254,6 +274,25 @@ describe("one commission", () => {
     expect(page).toContain(line("<strong>It earns you</strong>", "<strong>$20.00</strong>"))
     // The adjustment's own link leads to the same page.
     expect(await detail("pi_1:adj:1")).toBe(page)
+  })
+
+  it.each([
+    ["Dispute", "disputed after this was paid out"],
+    ["Reinstated", "a refund or dispute was undone"],
+    ["Outside window", "outside the window, after this was paid out"],
+    ["Payout difference", "the payout sent differed from your balance; its two rows cancel out"],
+  ])("says why it was adjusted: %s", async (plan, note) => {
+    insertCommission(h.db, { partner_id: id, state: "paid" })
+    insertCommission(h.db, { id: "pi_1:adj:1", parent_id: "pi_1", partner_id: id, plan, amount_cents: -100 })
+    expect(await detail("pi_1")).toContain(`: ${plan} <span class="muted">(${note})</span>`)
+  })
+
+  it("puts a window of one month in words", async () => {
+    const month = { partner_id: id, product: "cadence", window_months: 1 }
+    insertCommission(h.db, { ...month, id: "in_1", state: "reversed", reversed_reason: "outside_window" })
+    const page = await detail("in_1")
+    expect(page).toContain("<p>This payment came more than a month after the customer's first")
+    expect(page).toContain("pay on a customer's payments for a month from their first.")
   })
 
   it("says which window a subscription payment was recorded under, and when it fell outside", async () => {

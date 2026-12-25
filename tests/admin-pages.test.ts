@@ -1,4 +1,5 @@
 import { describe, expect, it } from "vitest"
+import { noteUnrecorded } from "../src/commissions"
 import { insertCommission } from "./helpers/fixtures"
 import { rowsAfter, setupAdmin, textRowsAfter } from "./helpers/admin-harness"
 
@@ -393,17 +394,94 @@ describe("reversed page", () => {
     expect(html).toContain(`<td class="num">-$30.00</td>`)
   })
 
-  it("explains only a self-referral reversal", async () => {
-    partnerWithReversals()
+  it("explains only a reversal its state doesn't: a self-referral, or a sale outside the window", async () => {
+    const id = partnerWithReversals()
+    insertCommission(t.db, {
+      id: "late",
+      partner_id: id,
+      state: "reversed",
+      reversed_reason: "outside_window",
+      updated_at: "2025-12-01T00:00:00Z",
+    })
     const rows = rowsAfter((await t.get("/admin/reversed")).html, "<h1>Reversed and adjusted</h1>")
     expect(rows[1][8]).toBe(`<span class="muted"></span>`)
     expect(rows[2][8]).toBe(
       `<span class="muted">Customer email matches the partner&#39;s email or PayPal email.</span>`,
     )
+    expect(rows[3][8]).toBe(
+      `<span class="muted">Billed after the commission window, which starts at the customer&#39;s first payment.</span>`,
+    )
   })
 })
 
+it("the admin's menu leads to each of its pages", async () => {
+  const { html } = await t.get("/admin")
+  for (const [path, label] of [
+    ["/admin", "Partners"],
+    ["/admin/payouts", "Payouts"],
+    ["/admin/reversed", "Reversed"],
+    ["/admin/unrecorded", "Not recorded"],
+    ["/admin/test", "Test"],
+    ["/admin/year", "By year"],
+  ]) {
+    expect(html).toMatch(new RegExp(`<a href="${path}"[^>]*>${label}</a>`))
+  }
+})
+
 describe("the admin's tables", () => {
+  it("name their columns, and each page its title", async () => {
+    const id = t.partner({ paypal_email: "pp@example.com" })
+    t.partner({ name: "Pat", email: "pat@example.com", status: "pending", approved_at: null })
+    t.db.raw.prepare("INSERT INTO codes (code, partner_id, created_at) VALUES ('sarah', ?, '2026-01-02')").run(id)
+    t.db.raw
+      .prepare("INSERT INTO payouts VALUES ('po_1', ?, 3000, 'usd', 'PP-1', '2026-01-03T00:00:00.000Z', 'admin')")
+      .run(id)
+    insertCommission(t.db, { id: "c1", partner_id: id, state: "payable" })
+    insertCommission(t.db, { id: "c2", partner_id: id, state: "reversed", reversed_reason: "refund" })
+    await noteUnrecorded(t.env, "harbor", "pi_9", "it names no product")
+    const page = async (path: string) => {
+      const { html } = await t.get(path)
+      return {
+        title: /<title>(.*?) · Partners admin</.exec(html)?.[1],
+        tables: [...html.matchAll(/<thead>([^]*?)<\/thead>/g)].map((m) =>
+          [...m[1].matchAll(/<th( class="num")?>(.*?)<\/th>/g)].map(([, num, text]) => (num ? `${text} #` : text)),
+        ),
+      }
+    }
+    const sale = ["Product", "Plan", "Amount #", "State", "Stripe id", "Customer"]
+    expect(await page("/admin")).toEqual({
+      title: "Partners",
+      tables: [
+        ["Name", "Email", "Applied", "Notes", ""],
+        ["Name", "Code", "Status", "Held #", "Payable #", "Paid out #"],
+      ],
+    })
+    expect(await page(`/admin/partners/${id}`)).toEqual({
+      title: "Sarah",
+      tables: [
+        ["Held #", "Payable #", "Paid out #"],
+        ["Code", "Created", "State"],
+        ["Paid", ...sale],
+        ["Date", "Amount #", "PayPal ref", "By", "Id"],
+      ],
+    })
+    expect(await page("/admin/payouts")).toEqual({
+      title: "Payouts",
+      tables: [["Partner", "PayPal", "Rows #", "Payable #", ""]],
+    })
+    expect(await page("/admin/reversed")).toEqual({ title: "Reversed", tables: [["Partner", "Paid", ...sale, "Note"]] })
+    expect(await page("/admin/unrecorded")).toEqual({
+      title: "Not recorded",
+      tables: [["Seen", "Product", "Stripe id", "Code", "Why"]],
+    })
+    expect(await page("/admin/year?year=2026")).toEqual({
+      title: "Paid in 2026",
+      tables: [["Partner", "Email", "PayPal", "Payouts #", "Paid #"]],
+    })
+    expect((await page("/admin/test")).title).toBe("Test referrals")
+    expect((await page("/admin/test/harbor")).title).toBe("Test Harbor")
+  })
+
   it("have a heading for every column", async () => {
     const id = t.partner()
     t.partner({ name: "Pat", email: "pat@example.com", status: "pending", approved_at: null })

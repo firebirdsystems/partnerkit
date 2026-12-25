@@ -932,6 +932,8 @@ describe("the PayPal file", () => {
       const html = await asked.text()
       expect(html).toContain("The payable balance is $30.00, as in the file, but that is below the minimum payout now.")
       expect(html).toContain("<button>Record $30.00 as sent</button>")
+      expect(html).toContain("<title>Balance changed · Partners admin</title>")
+      expect(html).toContain("<p>If $30.00 has already been sent as PP-1, record it as sent.</p>")
       expect(paid()).toBe(0)
       // A balance under the minimum that is in no file is refused as before.
       const bob = payable(3000, { email: "b@example.com" })
@@ -946,6 +948,78 @@ describe("the PayPal file", () => {
     ])
     expect(stored()).toBe(1)
     expect((await file()).status).toBe(404)
+  })
+
+  it("asks again only when the balance or the minimum is why a file's payment was refused", async () => {
+    const EXAMPLE = program()
+    // Exactly the minimum, so only just not under it.
+    const amy = payable(2500)
+    const bob = payable(4000, { email: "b@example.com" })
+    await make()
+    await record(bob, "PP-1", { amount_cents: "4000" })
+    const form = { paypal_email: "pp@example.com", amount_cents: "2500" }
+    const DUPLICATE = "A payout with PayPal reference PP-1 is already recorded."
+    expect(location(await record(amy, "PP-1", form))).toMatchObject({ path: "/admin/payouts", err: DUPLICATE })
+    try {
+      configure({ ...EXAMPLE, minimumPayout: 50 })
+      expect(location(await record(amy, "PP-1", { ...form, sent: "1" })).err).toBe(DUPLICATE)
+      // Under the new minimum, and the balance has changed too: that is what the admin is told.
+      insertCommission(t.db, { id: "more", partner_id: amy, state: "payable", amount_cents: 500 })
+      const html = await (await record(amy, "PP-2", form)).text()
+      expect(html).toContain("The payable balance was $25.00 when the page loaded and is $30.00 now.")
+      expect(html).not.toContain("as in the file")
+    } finally {
+      configure(EXAMPLE)
+    }
+    expect(paid()).toBe(1)
+  })
+
+  it("lifts the hold on a changed address only for the file's own payment", async () => {
+    const amy = payable(3000, { email: "a@example.com", paypal_email: "amy@example.com" })
+    const bob = payable(4000, { email: "b@example.com", paypal_email: "bob@example.com" })
+    await make()
+    // Both change their address in the portal. Cat, who isn't in the file, changes hers to one that is.
+    const cat = payable(5000, { email: "c@example.com", paypal_email: "amy@example.com" })
+    t.db.raw.prepare("UPDATE partners SET paypal_changed_at = ?").run(ago(HOUR))
+    t.db.raw.prepare("UPDATE partners SET paypal_email = 'new@example.com' WHERE id IN (?, ?)").run(amy, bob)
+    const HELD = /payouts to it are held until/
+    const to = (paypal_email: string, cents: number) => ({ paypal_email, amount_cents: String(cents) })
+    expect(location(await record(amy, "PP-1", to("new@example.com", 3000)))).toMatchObject({
+      path: "/admin/payouts",
+      err: expect.stringMatching(HELD),
+    })
+    expect(location(await record(cat, "PP-2", to("amy@example.com", 5000))).err).toMatch(HELD)
+    expect(paid()).toBe(0)
+    expect(location(await record(amy, "PP-1", to("amy@example.com", 3000))).msg).toMatch(/^Recorded \$30\.00/)
+  })
+
+  it("lists a payment whose balance has gone beside those still there, once each", async () => {
+    const amy = payable(3000, { name: "Amy", email: "a@example.com", paypal_email: "amy@example.com" })
+    const bob = payable(4000, { name: "Bob", email: "b@example.com", paypal_email: "bob@example.com" })
+    insertCommission(t.db, { id: "eur", partner_id: amy, state: "payable", amount_cents: 5000, currency: "eur" })
+    await make()
+    await make("eur")
+    // Amy's dollars and Bob's go. Amy's euros stay.
+    t.db.raw.exec("UPDATE commissions SET state = 'reversed' WHERE currency = 'usd'")
+    const rows = rowsAfter((await t.get("/admin/payouts")).html, "<h1>Payable balances</h1>")
+    expect(rows.map((r) => r.slice(0, 4))).toEqual([
+      [`<a href="/admin/partners/${amy}">Amy</a>`, "amy@example.com", "1", "€50.00"],
+      [`<a href="/admin/partners/${bob}">Bob</a>`, "bob@example.com", "0", "$0.00"],
+      [`<a href="/admin/partners/${amy}">Amy</a>`, "amy@example.com", "0", "$0.00"],
+    ])
+  })
+
+  it("holds no more payments than PayPal takes in one", async () => {
+    t.db.raw.exec(`WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM n WHERE i < 5001)
+      INSERT INTO partners (name, email, paypal_email, status, created_at)
+      SELECT 'P', 'p' || i || '@example.com', 'p' || i || '@example.com', 'active', '2026-01-01' FROM n`)
+    t.db.raw.exec(`INSERT INTO commissions (id, product, partner_id, code, plan, basis_cents, rate_bps, currency,
+        earned_cents, amount_cents, paid_at, window_at, payable_at, state, created_at, updated_at)
+      SELECT 'c' || id, 'harbor', id, 'x', 'License', 10000, 3000, 'usd', 3000, 3000, 'x', 'x', 'x', 'payable', 'x', 'x'
+      FROM partners`)
+    expect((await t.get("/admin/payouts")).html).toContain("Make the USD file (5000 payments)")
+    expect(location(await make()).msg).toMatch(/^Made the USD file, with 5000 payments\./)
+    expect(stored()).toBe(5000)
   })
 
   it("says when to forget a file", async () => {

@@ -3,6 +3,7 @@ import {
   accountChangedEmail,
   applicationEmail,
   confirmEmailEmail,
+  connectEmail,
   loginLinkEmail,
   sendEmail,
   welcomeEmail,
@@ -284,5 +285,25 @@ describe("messages", () => {
     expect(m.paragraphs[1]).toBe("(No notes.)")
     expect(m.paragraphs[2]).toEqual({ url: "https://p.example/admin/partners/3", label: "Open the admin" })
     expect(m.replyTo).toBe("sam@example.com")
+  })
+})
+
+describe("what an email tells someone who didn't expect it", () => {
+  const text = (m: Message) => m.paragraphs.filter((p) => typeof p === "string").join("\n")
+
+  it("is that ignoring a request changes nothing", () => {
+    expect(text(confirmEmailEmail("a@example.com", "Sam", "https://x.example/"))).toContain(
+      "If you didn't ask for this, ignore this email and nothing changes.",
+    )
+    const connect = connectEmail("a@example.com", "Sam", "site.example", "https://x.example/")
+    expect(text(connect)).toContain("Someone signed in at site.example with this email address asked it to show")
+    expect(text(connect)).toContain("site.example would be able to read your earnings totals here and nothing else.")
+    expect(text(connect)).toContain("If you didn't ask for this, ignore this email and nothing is shared.")
+  })
+
+  it("is to reply at once when their account was changed", () => {
+    expect(text(accountChangedEmail("a@example.com", "Sam", ["PayPal email: removed"]))).toContain(
+      "If you didn't make this change, reply to this email right away, before the next payout.",
+    )
   })
 })

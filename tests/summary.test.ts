@@ -76,6 +76,14 @@ describe("the weekly summary", () => {
     expect(email.sent[0]!.text).not.toContain("/admin")
   })
 
+  it("logs no failure when it goes out with no sale to tell of", async () => {
+    const error = vi.spyOn(console, "error").mockImplementation(() => {})
+    applicant("Amy")
+    await sendSummary(env, NOW)
+    expect(email.sent).toHaveLength(1)
+    expect(error).not.toHaveBeenCalled()
+  })
+
   it("waits a week, then repeats what is still waiting but not sales it already reported", async () => {
     applicant("Amy")
     await noteUnrecorded(env, "harbor", "pi_9", "it names no product")
@@ -166,6 +174,33 @@ describe("the weekly summary", () => {
     expect(text).toContain("Sales that named a partner or a product and were not recorded:")
     expect(text.match(/^and 2 more$/gm)).toHaveLength(2)
     expect(text).not.toContain("P10")
+  })
+
+  it("counts no rest when there are ten or fewer", async () => {
+    for (let i = 0; i < 10; i++) applicant(`P${i}`)
+    await noteUnrecorded(env, "harbor", "pi_1", "it names no product")
+    await sendSummary(env, later(1))
+    const text = email.sent[0]!.text
+    expect(text).toContain("- P9, applied")
+    expect(text).toMatch(/: it names no product\nThe admin's Not recorded page lists every such sale\./)
+    expect(text).not.toMatch(/^and \d+ more$/m)
+  })
+
+  it("counts a balance of exactly the minimum as due, and says how many partners are", async () => {
+    const bob = addPartner(db, "bobby", "bob@example.com")
+    insertCommission(db, { id: "pi_1", partner_id: sarah, state: "payable", amount_cents: 2500 })
+    insertCommission(db, { id: "pi_2", partner_id: bob, state: "payable", amount_cents: 2500 })
+    await sendSummary(env, NOW)
+    expect(email.sent[0]!.text).toContain("Payouts due:\n- $50.00 to 2 partners\n")
+  })
+
+  it("goes out from half a day short of a week, as the daily run isn't always on the minute", async () => {
+    applicant("Amy")
+    await sendSummary(env, NOW)
+    await sendSummary(env, new Date(Date.parse(later(6.5)) - 1).toISOString())
+    expect(email.sent).toHaveLength(1)
+    await sendSummary(env, later(6.5))
+    expect(email.sent).toHaveLength(2)
   })
 
   it("tries again the next day when the email fails", async () => {
@@ -294,6 +329,18 @@ describe("sales not recorded", () => {
       "x",
     )
     expect(error).toHaveBeenCalledWith("[partners] the unrecorded sale pi_1 was not noted:", "db down")
+  })
+
+  it("drops a note left by a product's endpoint while the sale was being recorded, when the sale comes again", async () => {
+    await recordSale(env, sale({ id: "in_1" }))
+    db.raw.exec("INSERT INTO unrecorded (product, sale, reason, seen_at) VALUES ('cadence', 'in_1', 'x', '2026-03-01')")
+    expect(await recordSale(env, sale({ id: "in_1" }))).toBe("duplicate")
+    expect(notes()).toEqual([])
+  })
+
+  it("keeps no more than 300 characters of a reason", async () => {
+    await noteUnrecorded(env, "harbor", "pi_1", "x".repeat(400))
+    expect(notes()[0]!.reason).toBe("x".repeat(300))
   })
 
   it("forgets them after 90 days, in the daily run", async () => {

@@ -305,3 +305,10 @@ describe("an email already on file", () => {
     expect(error).toHaveBeenCalledWith("[apply] admin notice failed:", expect.stringContaining("no_such_table"))
   })
 })
+
+it("shows the admin no more than 100 characters of a code that was typed", async () => {
+  await apply({ ...FORM, code: "Z".repeat(300) })
+  const all = email.sent.map((m) => m.text).join("\n")
+  expect(all).toContain("Z".repeat(100))
+  expect(all).not.toContain("Z".repeat(101))
+})

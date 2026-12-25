@@ -140,6 +140,10 @@ describe("requested codes on D1", () => {
 })
 
 describe("D1 batches", () => {
+  it("refuse an empty list", async () => {
+    await expect(env.DB.batch([])).rejects.toThrow()
+  })
+
   it("roll back earlier statements when one fails", async () => {
     await addPartner("sarah")
     await expect(

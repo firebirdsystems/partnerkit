@@ -521,3 +521,38 @@ describe("names", () => {
     for (const id of ["", "A", "1a", "_a", "my-app", "a b", "a".repeat(33)]) expect(PRODUCT_ID.test(id)).toBe(false)
   })
 })
+
+describe("a product's samples and the materials", () => {
+  const EXAMPLE = program()
+  const samples = (value: unknown) =>
+    checkProgram({
+      ...EXAMPLE,
+      products: { ...EXAMPLE.products, harbor: { ...EXAMPLE.products.harbor!, samples: value as string[] } },
+    })
+  const materials = (value: unknown) => checkProgram({ ...EXAMPLE, materials: value as ProgramConfig["materials"] })
+  const file = (over: Record<string, unknown> = {}) => ({ label: "Logo", url: "https://works.example/l.svg", ...over })
+
+  it("takes up to five samples, each of them text", () => {
+    expect(() => samples(Array(5).fill("Try it."))).not.toThrow()
+    for (const bad of [Array(6).fill("Try it."), [7], [null], [" "], "Try it."])
+      expect(() => samples(bad)).toThrow("samples must be a list of up to 5 pieces of text")
+  })
+
+  it("takes a note and up to twenty files, with labels of up to 80 characters", () => {
+    expect(() => materials({ note: "Ours.", files: Array(20).fill(file({ label: "x".repeat(80) })) })).not.toThrow()
+    expect(() => materials({ files: Array(21).fill(file()) })).toThrow("materials.files must be a list of up to 20")
+  })
+
+  it.each([
+    ["not an object", "logos", "materials must be an object"],
+    ["null", null, "materials must be an object"],
+    ["a list", [], "materials must be an object"],
+    ["a note that isn't text", { note: 7 }, "materials.note must be a sentence or two"],
+    ["a file that is null", { files: [null] }, "materials.files[0] must be an object with a label and a url"],
+    ["a label that isn't text", { files: [file({ label: 7 })] }, "materials.files[0].label must be one line"],
+    ["a blank label", { files: [file({ label: "  " })] }, "materials.files[0].label must be one line"],
+    ["a long label", { files: [file({ label: "x".repeat(81) })] }, "materials.files[0].label must be one line"],
+  ])("names what is wrong with materials: %s", (_, value, message) => {
+    expect(() => materials(value)).toThrow(`program.config: ${message}`)
+  })
+})

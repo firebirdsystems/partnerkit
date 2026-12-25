@@ -111,6 +111,43 @@ describe("a one-time sale paid with a promotion code", () => {
     expect(asked()).toEqual(["promotion_codes/promo_0", "promotion_codes/promo_1"])
   })
 
+  it("looks at no more than ten promotion codes on one sale", async () => {
+    const many = Array.from({ length: 12 }, (_, i) => `promo_n${i}`)
+    for (const id of many) stripe[`promotion_codes/${id}`] = promo("WELCOME10")
+    stripe["promotion_codes/promo_n10"] = promo("SARAH")
+    await completed("widget", session(null, { client_reference_id: "mike", discounts: discounted(...many) }))
+    expect(asked()).toEqual(many.slice(0, 10).map((id) => `promotion_codes/${id}`))
+    expect(allRows(db)).toMatchObject([{ code: "mike", promotion_code: null }])
+  })
+
+  it("passes over a promotion code with no text, and keeps no more than 200 characters of a long one", async () => {
+    stripe["promotion_codes/promo_1"] = { id: "promo_1", metadata: { referral_code: "sarah" } }
+    const s = (id: string) =>
+      session(null, { payment_intent: id, client_reference_id: "mike", discounts: discounted("promo_1") })
+    expect((await completed("widget", s("pi_1"))).body.outcome).toBe("recorded")
+    stripe["promotion_codes/promo_1"] = promo("X".repeat(250), "sarah")
+    await completed("widget", s("pi_2"))
+    expect(allRows(db)).toMatchObject([
+      { code: "mike", promotion_code: null },
+      { code: "sarah", promotion_code: "X".repeat(200) },
+    ])
+  })
+
+  it("records a sale by its link when Stripe gives no totals to look for a discount in", async () => {
+    const s = (id: string, over: Record<string, unknown>) =>
+      completed("widget", session(null, { payment_intent: id, ...over }))
+    expect((await s("pi_1", { total_details: null })).body.outcome).toBe("recorded")
+    expect(asked()).toEqual([])
+    stripe["checkout/sessions/cs_1?expand[]=total_details.breakdown"] = { id: "cs_1" }
+    const took = { total_details: { amount_tax: 0, amount_discount: 500 } }
+    expect((await s("pi_2", took)).body.outcome).toBe("recorded")
+    stripe["checkout/sessions/cs_1?expand[]=total_details.breakdown"] = {
+      total_details: { breakdown: { discounts: [null, { amount: 500 }] } },
+    }
+    expect((await s("pi_3", took)).body.outcome).toBe("recorded")
+    expect(allRows(db).map((r) => [r.code, r.promotion_code])).toEqual(Array(3).fill(["sarah", null]))
+  })
+
   it("asks Stripe nothing for a coupon with no promotion code, a promotion code sent in full, or no discount", async () => {
     await completed("widget", session(null, { discounts: discounted(null) }))
     await completed("widget", session(null, { payment_intent: "pi_2", discounts: [] }))
@@ -322,6 +359,23 @@ describe("a subscription paid with a promotion code", () => {
     expect(allRows(db)).toMatchObject([{ id: "in_2", code: "mike", promotion_code: null }])
   })
 
+  it("drops a kept credit when the promotion code's metadata now names nobody", async () => {
+    const free = first({ amount_paid: 0 })
+    await paidInvoice("club", free)
+    stripe[expanded("in_1")] = { discounts: [{ promotion_code: promo("WELCOME10", "nobody") }] }
+    await paidInvoice("club", free)
+    expect(allRows(db, "promotion_credits")).toEqual([])
+  })
+
+  it("keeps the credit when the first invoice, sent again, lists no discount", async () => {
+    const free = first({ amount_paid: 0 })
+    await paidInvoice("club", free)
+    for (const none of [{ discounts: [] }, { discounts: undefined }, { discounts: undefined, discount: null }])
+      await paidInvoice("club", { ...free, ...none })
+    expect(allRows(db, "promotion_credits")).toMatchObject([{ subscription: "sub_1", code: "sarah" }])
+    expect(asked()).toEqual([expanded("in_1")])
+  })
+
   it("keeps a subscription with a partner who has since changed code, when its first invoice is sent again", async () => {
     const free = first({ amount_paid: 0, ...of("sub_1", "mike") })
     await paidInvoice("club", free)
@@ -418,6 +472,9 @@ describe("a subscription paid with a promotion code", () => {
   it("is retried while the invoice can't be read", async () => {
     delete stripe[expanded("in_1")]
     expect((await paidInvoice("club", first())).status).toBe(500)
+    expect(vi.mocked(console.error).mock.calls.at(-1)!.join(" ")).toContain(
+      "invoice in_1's promotion code can't be read",
+    )
     stripe[expanded("in_1")] = { discounts: "?" }
     expect((await paidInvoice("club", first())).body.outcome).toBe("no code")
     expect(allRows(db)).toEqual([])

@@ -107,6 +107,21 @@ describe("a sale with the test's code", () => {
     expect(await state("harbor")).toBe("free")
   })
 
+  it("isn't seen in a session that only saves a card, or an invoice that doesn't say what was paid", async () => {
+    await send("harbor", session(one, { ...free, mode: "setup", payment_status: "no_payment_required" }))
+    await send("harbor", session(null, { ...free, mode: "setup", payment_status: "no_payment_required" }))
+    expect(await state("harbor")).toBeNull()
+    expect(await uncoded("harbor")).toEqual([])
+    expect((await send("cadence", invoice("in_1", sub, { amount_paid: null }))).body.outcome).toBe("ignored")
+    expect(await state("cadence")).toBeNull()
+  })
+
+  it("answers Stripe for a renewal after the test has ended, even one it couldn't work out", async () => {
+    await endTest(env, "cadence")
+    const broken = invoice("in_9", sub, { total_excluding_tax: null })
+    expect(await send("cadence", broken)).toEqual({ status: 200, body: { received: true, outcome: "test referral" } })
+  })
+
   it("goes by the newest sale, except that one for nothing doesn't undo a pass", () => {
     const states: Record<string, SaleSeen> = {
       worked: { state: "worked", worked: {} as never },
@@ -606,4 +621,33 @@ it("notes nothing with no test open", async () => {
   await send("harbor", session(null))
   await postRaw(env, "harbor", "{}", { secret: SECRETS.cadence })
   expect(allRows(db, "test_events")).toEqual([])
+})
+
+describe("noting a sale that credited nobody", () => {
+  it("includes one whose payment came later, by bank transfer say", async () => {
+    await send("harbor", evt("checkout.session.async_payment_succeeded", hvSession({ client_reference_id: null })))
+    expect(await uncoded("harbor")).toEqual([["cs_1", "none"]])
+  })
+
+  it("leaves out one that was credited by a promotion code, whatever its link field held", async () => {
+    const EXAMPLE = program()
+    configure(acme({ cadence: CLUB, harbor: { ...WIDGET, promotionCodes: true } }))
+    try {
+      const discounts = [{ promotion_code: { code: "SARAH", metadata: {} } }]
+      const r = await send("harbor", session("cs-own-id", { discounts }))
+      expect(r.body.outcome).toBe("recorded")
+      expect(await uncoded("harbor")).toEqual([])
+    } finally {
+      configure(EXAMPLE)
+    }
+  })
+
+  it("changes nothing in the answer to Stripe when it fails", async () => {
+    db.raw.exec("DROP TABLE promotion_credits")
+    expect((await send("cadence", invoice("in_1", null))).body).toEqual({ received: true, outcome: "no code" })
+    expect(console.error).toHaveBeenCalledWith(
+      "[test referral] not noted:",
+      expect.stringContaining("promotion_credits"),
+    )
+  })
 })

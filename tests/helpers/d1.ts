@@ -50,6 +50,8 @@ export function createD1(): D1Database & { raw: DatabaseSync } {
     raw,
     prepare: (sql) => statement(sql),
     batch: async <T>(statements: D1PreparedStatement[]) => {
+      // As D1 does (tests/integration checks this).
+      if (statements.length === 0) throw new Error("D1_ERROR: No SQL statements detected.")
       raw.exec("BEGIN")
       batchFailed = false
       const results: D1Result<T>[] = []

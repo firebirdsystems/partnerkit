@@ -1,4 +1,4 @@
-import { describe, expect, it } from "vitest"
+import { describe, expect, it, vi } from "vitest"
 import { noteUnrecorded } from "../src/commissions"
 import { ORIGIN, setupAdmin, textRowsAfter } from "./helpers/admin-harness"
 
@@ -61,6 +61,20 @@ describe("paid by year", () => {
     )
   })
 
+  it("downloads the year asked for, not the latest", async () => {
+    const amy = t.partner({ name: "Amy", email: "a@example.com" })
+    paid(amy, 5000, "2024-05-01T00:00:00.000Z")
+    paid(amy, 9000, "2025-05-01T00:00:00.000Z")
+    const res = await t.call("/admin/year.csv?year=2024")
+    expect(res.headers.get("Content-Disposition")).toBe(`attachment; filename="partners-paid-2024.csv"`)
+    expect(await res.text()).toMatch(/^Amy,.*,2024,USD,1,50\.00\r\n$/m)
+    // Four digits and nothing else: the year goes in the file's name.
+    for (const bad of ["x2024", "20245", '2024"; x="'])
+      expect((await t.call(`/admin/year.csv?year=${encodeURIComponent(bad)}`)).headers.get("Content-Disposition")).toBe(
+        `attachment; filename="partners-paid-2025.csv"`,
+      )
+  })
+
   it("needs the admin's sign-in", async () => {
     expect((await t.call("/admin/year", { jwt: null })).status).not.toBe(200)
     expect((await t.call("/admin/year.csv", { jwt: null })).status).not.toBe(200)
@@ -90,5 +104,12 @@ describe("the admin's address", () => {
   it("is remembered when a page is opened, for the emails the daily run sends", async () => {
     await t.get("/admin")
     expect(t.db.raw.prepare("SELECT value FROM settings WHERE name = 'origin'").get()).toEqual({ value: ORIGIN })
+  })
+
+  it("doesn't stop the page when it can't be stored", async () => {
+    const error = vi.spyOn(console, "error").mockImplementation(() => {})
+    t.db.raw.exec("DROP TABLE settings")
+    expect((await t.get("/admin")).status).toBe(200)
+    expect(error).toHaveBeenCalledWith("[summary] the admin's address was not stored:", expect.any(String))
   })
 })
