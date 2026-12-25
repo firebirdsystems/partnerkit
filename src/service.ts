@@ -1,23 +1,6 @@
 /**
- * The Worker's routes. The package entry is index.ts, whose createProgram sets the program
- * these routes need.
- *
- *   POST /webhooks/<product id>    Stripe events from that product's Stripe account
- *   GET|POST /admin/*              Admin, behind Cloudflare Access
- *   GET|POST /portal/*             The partner portal, behind a magic-link login
- *   GET /feed/v1/*                 The partner feed, behind a bearer token or a site's grant
- *   POST|DELETE /connect/v1/grants A site the config allows asking a partner, or giving a grant up
- *   POST /apply                    The application form on the program page
- *   GET /.well-known/partner-program.json, partner-program-status.json
- *                                  The program's public description and status
- *   GET <programPath>, <programPath>/thanks
- *                                  The built-in program page, served only when the config's
- *                                  site is this service. programPath defaults to "/partners".
- *   GET /                          Redirects to /portal
- *   (daily cron)                   Held commissions past their hold become payable; once a week,
- *                                  the owner is emailed what is waiting for them
- *   PartnerLookup (RPC entrypoint) Which partner a ?ref= code names, for product sites
- *                                  over a service binding
+ * The Worker's routes and its daily run. The package entry is index.ts, whose createProgram sets the
+ * program they need.
  */
 
 import { handleAdmin } from "./admin/routes"

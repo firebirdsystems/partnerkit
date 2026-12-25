@@ -12,6 +12,8 @@ import { maybeTestCode } from "../test-referral"
 import { DAY_MS, now } from "../time"
 import { isDeclined, shownTo } from "./partners"
 
+export type Field = (name: string) => string
+
 /** The welcome email's link lasts a week: a new partner may not read it right away. */
 const WELCOME_LINK_TTL = 7 * DAY_MS
 
@@ -22,7 +24,7 @@ const WELCOME_LINK_TTL = 7 * DAY_MS
 const TEST_CODE_HELP =
   "Codes like test-ab12cd34ef are kept for test referrals, so that one can't be a partner's. Choose another."
 
-export async function addPartner(env: Env, origin: string, field: (k: string) => string): Promise<Response> {
+export async function addPartner(env: Env, origin: string, field: Field): Promise<Response> {
   const fields = partnerFields(field)
   if (!fields) return back("/admin", "err", PARTNER_FIELDS_HELP)
   const { name, email, paypal } = fields
@@ -97,8 +99,6 @@ function parseRate(value: string): number | null | undefined {
   const bps = Math.round(Number(value) * 100)
   return bps <= 10_000 ? bps : undefined
 }
-
-type Field = (name: string) => string
 
 interface ActionRequest {
   env: Env
@@ -292,27 +292,30 @@ async function resendWelcome({ env, origin, p, here }: ActionRequest): Promise<R
     : back(here, "err", "The welcome email couldn't be sent. Check EMAIL, EMAIL_FROM and the logs.")
 }
 
-const ACTIONS = new Map([
-  ["approve", approve],
-  ["decline", decline],
-  ["edit", editPartner],
-  ["code", replaceCode],
-  ["status", setStatus],
-  ["rates", setRates],
-  ["confirm-paypal", confirmPaypal],
-  ["invite", resendWelcome],
-])
+const ACTIONS = {
+  approve,
+  decline,
+  edit: editPartner,
+  code: replaceCode,
+  status: setStatus,
+  rates: setRates,
+  "confirm-paypal": confirmPaypal,
+  invite: resendWelcome,
+}
 
+export type PartnerAction = keyof typeof ACTIONS
+export const PARTNER_ACTIONS = Object.keys(ACTIONS) as PartnerAction[]
+
+/** Does what a form on the partner's page asks: POST /admin/partners/:id/<action>. */
 export async function partnerAction(
   env: Env,
   origin: string,
   id: number,
-  action: string,
+  action: PartnerAction,
   field: Field,
 ): Promise<Response> {
-  const act = ACTIONS.get(action)
   const db = env.DB!
-  const p = act && (await db.prepare("SELECT * FROM partners WHERE id = ?").bind(id).first<PartnerRow>())
+  const p = await db.prepare("SELECT * FROM partners WHERE id = ?").bind(id).first<PartnerRow>()
   if (!p) return new Response("Not found", { status: 404 })
-  return act({ env, db, origin, p, here: `/admin/partners/${id}`, stamp: now(), field })
+  return ACTIONS[action]({ env, db, origin, p, here: `/admin/partners/${id}`, stamp: now(), field })
 }

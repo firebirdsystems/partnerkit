@@ -1,25 +1,6 @@
 /**
  * The partner portal, /portal/*.
  *
- *   GET  /portal/login              Ask for a sign-in link
- *   POST /portal/login              Email one; the answer is the same for any address
- *   GET  /portal/login/:token       A "Sign in" button, so a mail scanner opening the link doesn't spend it
- *   POST /portal/login/:token       Spend the link and start a 30-day session
- *   POST /portal/logout
- *   GET  /portal                    Overview: this month and lifetime, per product
- *   GET  /portal/links              Code, links, a blurb per product, the terms
- *   GET  /portal/referrals[.csv]    One row per commission, no customer identities
- *   GET  /portal/referrals/:id      How one commission was worked out
- *   GET  /portal/payouts[.csv]
- *   GET  /portal/account            Name, emails, feed tokens
- *   POST /portal/account
- *   POST /portal/feed-token         Create a named feed token, shown once
- *   POST /portal/feed-token/revoke
- *   GET  /portal/connect/:token     A site asks to show the partner's earnings (connect.ts)
- *   POST /portal/connect/:token     Approve it
- *   POST /portal/connect/revoke     Disconnect a site
- *   GET  /portal/app.js             Copy buttons
- *
  * Every POST must come from this origin; the SameSite=Lax cookie is not relied on for that.
  */
 
@@ -30,6 +11,7 @@ import { isUniqueViolation } from "./d1"
 import { siteUrl, type Env, type ExecutionContext } from "./env"
 import { underRateLimit, runAfterResponse, clientIp, json, readForm } from "./http"
 import { PARTNER_FIELDS_HELP, PAYPAL_CHANGE_HOLD_MS, foldEmail, partnerFields, validEmail } from "./partner-fields"
+import { type Route, route } from "./routes"
 import { DAY_MS, MINUTE_MS, now } from "./time"
 import { TOKEN_PATTERN, newToken, sha256Hex } from "./tokens"
 import { back, banner, day, errorPage, esc, money, page, percent, redirect, stateLabel, stateText, table } from "./html"
@@ -117,6 +99,46 @@ async function currentPartnerBySession(env: Env, hash: string): Promise<SessionP
 const sessionCookie = (token: string, maxAgeSeconds: number) =>
   `${COOKIE}=${token}; Path=/; HttpOnly; Secure; SameSite=Lax; Max-Age=${maxAgeSeconds}`
 
+interface PageRequest {
+  env: Env
+  url: URL
+  partner: SessionPartner
+  /** The message a redirect left for this page. */
+  flash: string
+}
+
+const PAGES: Route<PageRequest>[] = [
+  ["/portal", ({ env, partner, flash }) => overview(env, partner, flash)],
+  ["/portal/links", ({ env, partner }) => linksPage(env, partner)],
+  ["/portal/referrals", ({ env, partner, url }) => referralsPage(env, partner, url)],
+  ["/portal/referrals.csv", ({ env, partner, url }) => referralsCsv(env, partner, url)],
+  [REFERRAL_PATH, ({ env, partner }, id) => referralPage(env, partner, id)],
+  ["/portal/payouts", ({ env, partner }) => payoutsPage(env, partner)],
+  ["/portal/payouts.csv", ({ env, partner, url }) => payoutsCsv(env, partner, url)],
+  ["/portal/account", ({ env, partner, url, flash }) => accountPage(env, url.origin, partner, flash)],
+]
+
+interface FormRequest {
+  env: Env
+  ctx: ExecutionContext
+  origin: string
+  partner: SessionPartner
+  field: (name: string) => string
+}
+
+const FORMS: Route<FormRequest>[] = [
+  ["/portal/account", ({ env, ctx, origin, partner, field }) => saveAccount(env, ctx, origin, partner, field)],
+  ["/portal/feed-token", ({ env, origin, partner, field }) => newFeedToken(env, origin, partner, field("label"))],
+  ["/portal/feed-token/revoke", ({ env, partner, field }) => revokeFeedToken(env, partner, field("ref"))],
+  [
+    "/portal/connect/revoke",
+    async ({ env, partner, field }) =>
+      (await disconnect(env, partner.id, field("ref")))
+        ? back("/portal/account", "msg", "Disconnected. That site can no longer read your earnings.")
+        : back("/portal/account", "err", "That site was already disconnected."),
+  ],
+]
+
 export async function handlePortal(req: Request, env: Env, ctx: ExecutionContext): Promise<Response> {
   if (!env.DB) return json({ error: "Not configured." }, 503)
   const url = new URL(req.url)
@@ -146,27 +168,9 @@ export async function handlePortal(req: Request, env: Env, ctx: ExecutionContext
   const partner = await currentPartner(req, env)
   if (!partner) return req.method === "GET" ? redirect("/portal/login") : new Response("Forbidden", { status: 403 })
 
-  if (req.method === "GET") {
-    const flash = banner(req, url)
-    if (path === "/portal") return overview(env, partner, flash)
-    if (path === "/portal/links") return linksPage(env, partner)
-    if (path === "/portal/referrals") return referralsPage(env, partner, url)
-    if (path === "/portal/referrals.csv") return referralsCsv(env, partner, url)
-    const referral = REFERRAL_PATH.exec(path)?.[1]
-    if (referral) return referralPage(env, partner, referral)
-    if (path === "/portal/payouts") return payoutsPage(env, partner)
-    if (path === "/portal/payouts.csv") return payoutsCsv(env, partner, url)
-    if (path === "/portal/account") return accountPage(env, url.origin, partner, flash)
-  } else {
-    if (path === "/portal/account") return saveAccount(env, ctx, url.origin, partner, field)
-    if (path === "/portal/feed-token") return newFeedToken(env, url.origin, partner, field("label"))
-    if (path === "/portal/feed-token/revoke") return revokeFeedToken(env, partner, field("ref"))
-    if (path === "/portal/connect/revoke")
-      return (await disconnect(env, partner.id, field("ref")))
-        ? back("/portal/account", "msg", "Disconnected. That site can no longer read your earnings.")
-        : back("/portal/account", "err", "That site was already disconnected.")
-  }
-  return new Response("Not found", { status: 404 })
+  return req.method === "GET"
+    ? route(PAGES, path, { env, url, partner, flash: banner(req, url) })
+    : route(FORMS, path, { env, ctx, origin: url.origin, partner, field })
 }
 
 // ---- Signing in ----
