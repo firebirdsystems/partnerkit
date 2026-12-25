@@ -51,7 +51,7 @@ import {
 } from "./paypal-file"
 import { back, banner, day, esc, money, page, percent, percentNumber, stateLabel, table } from "./html"
 import { REQUESTED_CLASH, liveCode, revokeAccess, sendLoginLink, type PartnerRow } from "./partner-data"
-import { csv, toSpreadsheetNumber } from "./portal"
+import { csv, toSpreadsheetNumber } from "./csv"
 import { UNRECORDED_DAYS, rememberOrigin, type UnrecordedRow } from "./summary"
 
 /** The welcome email's link lasts a week: a new partner may not read it right away. */

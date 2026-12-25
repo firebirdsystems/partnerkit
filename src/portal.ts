@@ -29,12 +29,13 @@ import { approvalPage, approve, connectSection, disconnect } from "./connect"
 import { isUniqueViolation } from "./d1"
 import { siteUrl, type Env, type ExecutionContext } from "./env"
 import { underRateLimit, runAfterResponse, clientIp, json, readForm } from "./http"
-import { toUnits } from "./money"
 import { PARTNER_FIELDS_HELP, PAYPAL_CHANGE_HOLD_MS, foldEmail, partnerFields, validEmail } from "./partner-fields"
 import { DAY_MS, MINUTE_MS, now } from "./time"
 import { TOKEN_PATTERN, newToken, sha256Hex } from "./tokens"
 import { back, banner, day, errorPage, esc, money, page, percent, redirect, stateLabel, stateText, table } from "./html"
-import { minimumPayout } from "./commissions"
+import { csv, toSpreadsheetNumber } from "./csv"
+import { referralView } from "./referral-view"
+import { commonTerms, termsText } from "./terms"
 import {
   liveCode,
   monthStart,
@@ -50,7 +51,6 @@ import {
   type ProductSummary,
   type SessionPartner,
   type Referral,
-  type ReferralDetail,
   type Terms,
 } from "./partner-data"
 
@@ -332,44 +332,6 @@ async function logout(req: Request, env: Env): Promise<Response> {
 
 // ---- Pages ----
 
-/** One product's terms as a sentence, at the partner's own rate. */
-export function termsText(t: Terms): string {
-  const product = productConfig(t.product)
-  const name = productName(t.product)
-  const share = `${percent(t.rate_bps)} of what the customer pays, before tax`
-  const hold = `Each commission is held ${t.hold_days} days before it can be paid out.`
-  const note = product?.termsNote ? ` ${product.termsNote}` : ""
-  // A product removed from the config has no sale kind; go by whether its terms have a month limit.
-  const subscription = product ? product.sale === "subscription" : t.months !== null
-  if (!subscription)
-    return `${name}: ${share}, once, on each ${product?.item ? `${product.item} sold` : "sale"}. ${hold}${note}`
-  if (!t.months)
-    return `${name}: ${share}, on every subscription payment for as long as each subscription you refer lasts. ${hold}${note}`
-  // The window is per customer, not per subscription (see recordSale).
-  const span = t.months === 1 ? "month" : `${t.months} months`
-  return `${name}: ${share}, on every subscription payment in the ${span} from that customer's first commissioned payment. A customer who cancels and comes back does not start a new ${span}. ${hold}${note}`
-}
-
-/**
- * The terms every product shares, with the payout minimum in each currency the
- * partner earns in. With no currencies (the public page, or a partner with no
- * sales yet) the US dollar minimum is given as an example.
- */
-export function commonTerms(currencies: string[]): string[] {
-  const minima = currencies.map((c) => money(minimumPayout(c), c))
-  const threshold =
-    minima.length === 0
-      ? `once your payable balance reaches the minimum (${money(minimumPayout("usd"), "usd")} for sales in US dollars)`
-      : minima.length === 1
-        ? `once your payable balance reaches ${minima[0]}`
-        : `once your payable balance in a currency reaches its minimum (${minima.join(", ")})`
-  return [
-    "The hold lets refunds and chargebacks settle. A refund or chargeback takes back the same share of the commission as it does of the payment; if it was already paid out, the difference comes off your next payout.",
-    `Payouts are monthly, through PayPal, ${threshold}. Smaller balances roll over.`,
-    "Buying through your own link doesn't earn a commission.",
-  ]
-}
-
 /**
  * Two rows under Earned, saying how much of it came from new customers and how much from renewals.
  * For a subscription, and for any product that has earned on a customer's later payment.
@@ -517,45 +479,6 @@ ${table(["Date", "Product", "Plan", "Amount", "State", ""], rows.map(referralCel
   )
 }
 
-/** What became of a commission, as a sentence. `r` is a sale. */
-function outcome(r: ReferralDetail): string {
-  const paidOut = `Paid out${r.payout_at ? ` on ${esc(day(r.payout_at))}` : ""}, in <a href="/portal/referrals?payout=${encodeURIComponent(r.payout_id ?? "")}">payout ${esc(r.payout_id)}</a>.`
-  if (r.reversed_reason === "outside_window") {
-    const span =
-      r.window_months === null ? "the time we pay for" : r.window_months === 1 ? "a month" : `${r.window_months} months`
-    const late = `This payment came more than ${span} after the customer's first commissioned payment, so it earns nothing.`
-    // Stripe can report the customer's first payment last. A sale paid out by then stays paid, and an
-    // adjustment takes the money back (closeWindow in commissions.ts).
-    return r.state === "paid"
-      ? `${paidOut} ${late} We found that out after paying you, so the payout stands and an adjustment takes the commission back.`
-      : late
-  }
-  // Past its date and still held: the daily run hasn't come yet, or it waits on an unclear refund total
-  // (unclearRefundTotals in commissions.ts).
-  if (r.state === "held" && r.payable_at <= now())
-    return `Its hold ended on ${esc(day(r.payable_at))}. It becomes payable at the next daily update, or once a refund or dispute on the payment has been confirmed.`
-  if (r.state === "held")
-    return `Held until ${esc(day(r.payable_at))}, so that a refund or chargeback can settle first. Then it becomes payable.`
-  if (r.state === "payable") return "Payable: it goes out with your next payout, once your balance reaches the minimum."
-  if (r.state === "paid") return paidOut
-  if (r.reversed_reason === "refund") return "The customer's payment was refunded in full, so it earns nothing."
-  if (r.reversed_reason === "dispute")
-    // The ledger gives the same reason to a dispute still open and one that was lost.
-    return "The customer disputed the payment with their bank and the money was taken back, so it earns nothing. If a dispute that is still open is won, the commission comes back."
-  if (r.reversed_reason === "self_referral")
-    return "The purchase was made with your own email address, and buying through your own link doesn't earn a commission."
-  return "Reversed, so it earns nothing."
-}
-
-/** Why an adjustment row was made, by the name its plan carries (see commissions.ts). */
-const ADJUSTMENT_NOTES: Record<string, string> = {
-  Refund: "refunded after this was paid out",
-  Dispute: "disputed after this was paid out",
-  Reinstated: "a refund or dispute was undone",
-  "Outside window": "outside the window, after this was paid out",
-  "Payout difference": "the payout sent differed from your balance; its two rows cancel out",
-}
-
 /**
  * How one commission was worked out: the amount it is a share of, the rate, and everything that
  * has changed it since. Nothing here names the customer, and the tax they paid is left out, since
@@ -569,57 +492,6 @@ async function referralPage(env: Env, partner: SessionPartner, id: string): Prom
     `${referralView(r)}
 <p class="muted">We never show who the customer was. <a href="/portal/referrals">All referrals</a></p>`,
   )
-}
-
-/** What the page says of the commission. The admin's Test page shows it too, for a commission no partner has. */
-export function referralView(r: ReferralDetail): string {
-  const cash = (cents: number) => money(cents, r.currency)
-  const live = (row: Referral) => (row.state === "reversed" ? 0 : row.amount_cents)
-  // A sale not yet paid out is reduced in place; one already paid out keeps its amount and gains rows.
-  const inPlace = live(r) - r.earned_cents
-  const rate = ["Your rate when it was recorded", percent(r.rate_bps)]
-  const rows = [
-    ...(r.invoice
-      ? [
-          [
-            `The customer's whole invoice, paid in ${r.invoice.payments} payments, after any discount and before tax`,
-            cash(r.invoice.basis_cents),
-          ],
-          rate,
-          ["Commission on the whole invoice", cash(r.invoice.earned_cents)],
-          ["This payment's part of the invoice", cash(r.basis_cents)],
-          ["This payment's share of the commission", cash(r.earned_cents)],
-        ]
-      : [
-          ["The customer paid, after any discount and before tax", cash(r.basis_cents)],
-          rate,
-          ["Commission", cash(r.earned_cents)],
-        ]),
-    ...(inPlace === 0
-      ? []
-      : [
-          [
-            r.state === "reversed"
-              ? `Reversed${r.reversed_reason ? ` (${esc(r.reversed_reason.replace("_", " "))})` : ""}`
-              : "Changed by a refund or dispute of part of the payment",
-            cash(inPlace),
-          ],
-        ]),
-    ...r.adjustments.map((a) => [
-      `${esc(day(a.paid_at))}: ${esc(a.plan)}${ADJUSTMENT_NOTES[a.plan] ? ` <span class="muted">(${esc(ADJUSTMENT_NOTES[a.plan])})</span>` : ""} · <span class="state-${esc(a.state)}">${esc(stateLabel(a))}</span>`,
-      cash(live(a)),
-    ]),
-    [
-      "<strong>It earns you</strong>",
-      `<strong>${cash(r.adjustments.reduce((sum, a) => sum + live(a), live(r)))}</strong>`,
-    ],
-  ]
-  return `<h1>Commission <span class="muted">of ${esc(day(r.paid_at))}</span></h1>
-<p>${esc(productName(r.product))} · ${esc(r.plan)}</p>
-${table(["", ""], rows, [1])}
-${r.invoice ? `<p class="muted">The commission is worked out and rounded once, on the whole invoice, then divided between its payments by how much each one paid. The shares add up to it exactly, so one share can differ slightly from your rate applied to that payment alone. Each payment has its own row under Referrals.</p>` : ""}
-<p>${outcome(r)}</p>
-${r.window_months === null ? "" : `<p class="muted">Recorded under terms that pay on a customer's payments for ${r.window_months === 1 ? "a month" : `${r.window_months} months`} from their first.</p>`}`
 }
 
 async function payoutsPage(env: Env, partner: SessionPartner): Promise<Response> {
@@ -638,34 +510,6 @@ async function payoutsPage(env: Env, partner: SessionPartner): Promise<Response>
 ${table(["Date", "Amount", "PayPal reference", "Covers"], rows, [1])}`,
   )
 }
-
-/** A number written to the CSV as is, so a negative amount (a clawback) isn't escaped like a formula. */
-export class Num {
-  constructor(readonly text: string) {}
-}
-
-/** Formats a CSV cell. Text a spreadsheet would run as a formula gets a leading apostrophe. */
-function csvCell(v: string | number | Num | null): string {
-  if (v === null) return ""
-  if (v instanceof Num) return v.text
-  if (typeof v === "number") return String(v)
-  const s = /^[=+\-@\t\r]/.test(v) ? `'${v}` : v
-  return /[",\r\n]/.test(s) ? `"${s.replace(/"/g, '""')}"` : s
-}
-
-export function csv(name: string, header: string[], rows: (string | number | Num | null)[][]): Response {
-  const body = [header, ...rows].map((r) => r.map(csvCell).join(",")).join("\r\n") + "\r\n"
-  return new Response(body, {
-    headers: {
-      "Content-Type": "text/csv; charset=utf-8",
-      "Content-Disposition": `attachment; filename="${name}"`,
-      "Cache-Control": "no-store",
-    },
-  })
-}
-
-/** Minor units as a decimal in the currency's own units: 3000 usd → 30.00. */
-export const toSpreadsheetNumber = (cents: number, currency: string) => new Num(toUnits(cents, currency))
 
 async function referralsCsv(env: Env, partner: SessionPartner, url: URL): Promise<Response> {
   const rows = await referralsFor(env, partner.id, range(url))

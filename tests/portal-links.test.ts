@@ -1,7 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
 import { configure, program, type ProductConfig } from "../src/config"
 import { productSummaries } from "../src/partner-data"
-import { commonTerms, termsText } from "../src/portal"
+import { commonTerms, termsText } from "../src/terms"
 import { insertCommission } from "./helpers/fixtures"
 import { harness, type Harness } from "./helpers/portal-harness"
 

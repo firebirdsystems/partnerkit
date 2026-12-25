@@ -13,7 +13,7 @@ import type { Env } from "./env"
 import { isUniqueViolation } from "./d1"
 import { back, day, esc, money, percent, table } from "./html"
 import { referralLink } from "./partner-data"
-import { referralView } from "./portal"
+import { referralView } from "./referral-view"
 import {
   MAX_UNCODED,
   SALE_EVENTS,

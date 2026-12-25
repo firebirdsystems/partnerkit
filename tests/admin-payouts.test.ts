@@ -1,6 +1,6 @@
 import { afterEach, describe, expect, it, vi } from "vitest"
 import { checkProgram, configure, program } from "../src/config"
-import { commonTerms } from "../src/portal"
+import { commonTerms } from "../src/terms"
 import { insertCommission } from "./helpers/fixtures"
 import { ADMIN, beforeFirstBatch, location, rowsAfter, setupAdmin, textRowsAfter } from "./helpers/admin-harness"
 

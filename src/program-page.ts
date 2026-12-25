@@ -12,7 +12,7 @@ import { CODE_HELP } from "./codes"
 import { siteOrigin, type Env } from "./env"
 import { json } from "./http"
 import { esc, money, page } from "./html"
-import { commonTerms, termsText } from "./portal"
+import { commonTerms, termsText } from "./terms"
 import { publicTotals, type Totals } from "./totals"
 
 /** Which of the two pages a request is for, if either. */
