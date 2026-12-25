@@ -15,9 +15,10 @@ const RELEASED: Record<string, string> = {
   "0002_grants.sql": "d0399a9744685dfc865e38c043deaf3593d982ebd939d3bcb58f540516b368f1",
   "0003_promotion_codes.sql": "7819576c93db48dfe5ef346759a6732c419ac8d565c1c046f8cf05604b2cf2ec",
   "0004_owner_summary.sql": "673c4df4e1d8da9e946de38b6d8c145246de714504bcc40e22de9a91e022588b",
-  // Not released yet: it can still change, and this hash with it, until it is.
   "0005_test_referrals.sql": "eaac06f1847dfe6def17271da9bf9284a4a4d92b9092f0e4afb9192d8c2620b7",
   "0006_paypal_files.sql": "85df7a0338a2859e9a13f61c791ad9e0d93f4de7ddbcfd92cde39784465d5147",
+  // Not released yet: it can still change, and this hash with it, until it is.
+  "0007_campaigns.sql": "984e7a2ffdff9eb35494a97b4980e1d56738dbd1fa1fefa8c76893eb07a252bf",
 }
 const DIR = path.resolve(import.meta.dirname, "../schema")
 const names = () =>

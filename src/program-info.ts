@@ -11,6 +11,7 @@ import { connectSites, cookieDays, offeredProducts, program, programPath, secret
 import { siteUrl, type Env } from "./env"
 import { CONNECT_PATH } from "./connect"
 import { underRateLimit, clientIp, json } from "./http"
+import { SCOPES } from "./signed"
 import { DAY_MS, now } from "./time"
 import { publicTotals } from "./totals"
 import { SOFTWARE_VERSION } from "./version"
@@ -65,7 +66,9 @@ async function description(env: Env, origin: string) {
       terms: { rate_bps: p.terms.rateBps, months: p.terms.months, hold_days: p.terms.holdDays },
     })),
     ...(totals && { totals }),
-    ...(connectSites().length > 0 && { connect: { url: `${origin}${CONNECT_PATH}`, sites: connectSites() } }),
+    ...(connectSites().length > 0 && {
+      connect: { url: `${origin}${CONNECT_PATH}`, sites: connectSites(), scopes: SCOPES },
+    }),
   }
 }
 

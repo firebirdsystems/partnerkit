@@ -359,6 +359,7 @@ const asPartnerSees = (product: Product, w: WorkedOut) =>
     rate_bps: w.rate_bps,
     invoice: w.payments > 1 ? { payments: w.payments, basis_cents: w.basis_cents, earned_cents: w.earned_cents } : null,
     window_months: w.window_months,
+    campaign: null,
     payout_at: null,
     adjustments: [],
   })

@@ -34,7 +34,7 @@ export async function checkoutSession(
   const paid = paymentIntent !== null && total !== null && total > 0 ? { paymentIntent, total } : null
   const discounted = productConfig(product)?.promotionCodes === true && sessionDiscounted(session)
   const typedCode = async () =>
-    discounted ? promotionPartner(env, product, await sessionPromotions(env, product, session)) : null
+    discounted ? promotionPartner(env, product, await sessionPromotions(env, product, session), linked) : null
   if (test) {
     const id = paymentIntent ?? sessionId ?? ""
     const credit = { code: test.code, promotionCode: null }

@@ -408,6 +408,20 @@ describe("POST /connect/v1/grants", () => {
     expect(grants()).toMatchObject([{ partner_id: dan, site: "https://other.example" }])
   })
 
+  it("sends no email for a grant id that is another partner's or site's, whatever each may read", async () => {
+    const dan = h.addPartner({ email: "dan@example.com", code: "dann", name: "Dan" })
+    const taken = h.db.raw.prepare("INSERT INTO grants (id_hash, partner_id, site, approved_at) VALUES (?, ?, ?, 'a')")
+    for (const [owner, site] of [
+      [dan, SITE],
+      [partner, "https://other.example"],
+    ] as const) {
+      h.db.raw.exec("DELETE FROM grants")
+      taken.run(await sha256Hex(GRANT), owner, site)
+      expect((await ask({ scope: "campaigns" })).status).toBe(202)
+    }
+    expect(h.email.sent).toHaveLength(0)
+  })
+
   it("sends one partner five approval emails a day at most", async () => {
     for (let i = 0; i < ASKS_PER_DAY + 2; i++) {
       await ask()
@@ -639,7 +653,9 @@ describe("reading the feed with a grant", () => {
     ]) {
       const res = await signed(method, path, { grant: GRANT })
       expect(res.status, path).toBe(403)
-      expect(await res.json()).toEqual({ error: "A grant reads /feed/v1/summary and nothing else." })
+      expect(await res.json()).toEqual({
+        error: "A grant reads /feed/v1/summary and /feed/v1/campaigns, and nothing else.",
+      })
     }
   })
 
@@ -696,6 +712,203 @@ describe("reading the feed with a grant", () => {
   })
 })
 
+describe("asking to read campaigns too", () => {
+  const CAMPAIGNS = "/feed/v1/campaigns"
+  const readCampaigns = (claims: Record<string, unknown> = {}) => signed("GET", CAMPAIGNS, { grant: GRANT, ...claims })
+  const scopes = () =>
+    (h.db.raw.prepare("SELECT scope FROM grants ORDER BY approved_at").all() as { scope: string }[]).map((g) => g.scope)
+  const asked = () =>
+    (h.db.raw.prepare("SELECT scope FROM grant_requests ORDER BY rowid").all() as { scope: string }[]).map(
+      (r) => r.scope,
+    )
+
+  it("takes a grant with no scope as totals only, which can't read campaigns", async () => {
+    await connect()
+    expect(scopes()).toEqual(["totals"])
+    expect((await read()).status).toBe(200)
+    const res = await readCampaigns()
+    expect(res.status).toBe(403)
+    expect(res.headers.get("Cache-Control")).toBe("no-store")
+    expect(await res.json()).toEqual({ error: "The partner hasn't let this site read their campaigns." })
+  })
+
+  it("leaves a grant from before there were scopes as totals only", async () => {
+    // As 0002_grants.sql made them: the column's default fills in.
+    h.db.raw
+      .prepare("INSERT INTO grants (id_hash, partner_id, site, approved_at) VALUES (?, ?, ?, ?)")
+      .run(await sha256Hex(GRANT), partner, SITE, "2026-01-01T00:00:00.000Z")
+    expect((await read()).status).toBe(200)
+    expect((await readCampaigns()).status).toBe(403)
+  })
+
+  it("says what is asked for in the email and on the approval page", async () => {
+    await ask({ scope: "campaigns" })
+    expect(asked()).toEqual(["campaigns"])
+    const mail = h.email.sent.at(-1)!
+    expect(mail.subject).toBe("partnerkit.example asked to show your Example Works earnings and campaigns")
+    expect(mail.text).toContain("and how each of your campaigns did. If that was you,")
+    expect(mail.text).toContain(
+      "would be able to read your earnings totals here and your results by campaign, with each campaign's name and code, and nothing else.",
+    )
+    const html = await (await h.call(approvalPath())).text()
+    expect(html).toContain("<h1>Show your earnings and campaigns on partnerkit.example?</h1>")
+    expect(html).toContain("partner, and how each of your campaigns did.</p>")
+    expect(html).toContain(
+      "It would read your earnings totals for each product, and your results by campaign: each campaign's name and code, with its clicks, new customers, sales and earnings. It can't",
+    )
+  })
+
+  it("words a totals request as before", async () => {
+    await ask({ scope: "totals" })
+    expect(asked()).toEqual(["totals"])
+    expect(h.email.sent.at(-1)!.subject).toBe("partnerkit.example asked to show your Example Works earnings")
+    expect(h.email.sent.at(-1)!.text).toContain("would be able to read your earnings totals here and nothing else.")
+    const html = await (await h.call(approvalPath())).text()
+    expect(html).toContain("<h1>Show your earnings on partnerkit.example?</h1>")
+    expect(html).toContain(
+      "It would read your earnings totals for each product: what you've earned, what is held, what is payable and what has been paid out. It can't",
+    )
+    expect(html).not.toContain("campaign")
+  })
+
+  it("reads the summary and the campaigns once approved, in the feed's schema", async () => {
+    await connect({ scope: "campaigns" })
+    expect(scopes()).toEqual(["campaigns"])
+    expect((await read()).status).toBe(200)
+    const res = await readCampaigns()
+    expect(res.status).toBe(200)
+    expect(res.headers.get("Cache-Control")).toBe("no-store")
+    const body = await res.json()
+    expect(problems((loadSchema("feed-v1").$defs as Record<string, Record<string, unknown>>).campaigns!, body)).toEqual(
+      [],
+    )
+    // Still nothing else.
+    expect((await signed("GET", "/feed/v1/commissions", { grant: GRANT })).status).toBe(403)
+  })
+
+  it("says so on the page that approves", async () => {
+    await ask({ scope: "campaigns" })
+    expect(await (await h.post(approvalPath())).text()).toContain(
+      "partnerkit.example can now show your Example Works earnings and campaigns.",
+    )
+  })
+
+  it("refuses a scope it doesn't know, and sends nothing", async () => {
+    for (const scope of ["everything", "", null, 7, ["campaigns"]]) {
+      const res = await ask({ scope })
+      expect(res.status, JSON.stringify(scope)).toBe(400)
+      expect(await res.json()).toEqual({ error: 'scope is "totals" or "campaigns".' })
+    }
+    expect(h.email.sent).toHaveLength(0)
+    expect(requests()).toEqual([])
+  })
+
+  it("asks again, under the same grant id, to add campaigns to a grant that reads totals", async () => {
+    await connect()
+    expect((await ask({ scope: "campaigns" })).status).toBe(202)
+    expect(h.email.sent).toHaveLength(2)
+    // Until the partner agrees, the grant reads what it did.
+    expect((await read()).status).toBe(200)
+    expect((await readCampaigns()).status).toBe(403)
+    later(1000)
+    expect((await h.post(approvalPath())).status).toBe(200)
+    expect(grants()).toHaveLength(1)
+    expect(grants()).toMatchObject([{ approved_at: new Date(NOW + 1000).toISOString() }])
+    expect(scopes()).toEqual(["campaigns"])
+    expect((await readCampaigns()).status).toBe(200)
+  })
+
+  it("adds campaigns under a new grant id too, ending the old grant", async () => {
+    await connect()
+    await ask({ scope: "campaigns", grant: OTHER })
+    await h.post(approvalPath())
+    expect(scopes()).toEqual(["campaigns"])
+    expect((await readCampaigns()).status).toBe(403)
+    expect((await readCampaigns({ grant: OTHER })).status).toBe(200)
+  })
+
+  it("doesn't ask again for what a live grant already reads", async () => {
+    await connect({ scope: "campaigns" })
+    await ask({ scope: "campaigns" })
+    // Campaigns covers totals.
+    await ask({ scope: "totals" })
+    await ask()
+    expect(h.email.sent).toHaveLength(1)
+    expect(scopes()).toEqual(["campaigns"])
+  })
+
+  it("sends an email for each of two scopes at once, and holds each to one in five minutes", async () => {
+    await ask()
+    await ask({ scope: "campaigns" })
+    await ask({ scope: "campaigns" })
+    await ask()
+    expect(asked()).toEqual(["totals", "campaigns"])
+    later(ASK_GAP_MS)
+    await ask({ scope: "campaigns" })
+    expect(asked()).toEqual(["totals", "campaigns", "campaigns"])
+  })
+
+  it("grants what the link pressed asked for, and a link that adds campaigns still works after", async () => {
+    await ask()
+    const totals = approvalPath()
+    await ask({ scope: "campaigns" })
+    const campaigns = approvalPath()
+    expect((await h.post(totals)).status).toBe(200)
+    expect(scopes()).toEqual(["totals"])
+    expect((await h.post(campaigns)).status).toBe(200)
+    expect(scopes()).toEqual(["campaigns"])
+    // Neither works twice.
+    expect((await h.post(campaigns)).status).toBe(400)
+    expect((await h.post(totals)).status).toBe(400)
+  })
+
+  it("ends a waiting campaigns link when the partner disconnects the site", async () => {
+    await ask()
+    const totals = approvalPath()
+    await ask({ scope: "campaigns" })
+    const campaigns = approvalPath()
+    await h.post(totals)
+    const cookie = await h.signIn()
+    const ref = (h.db.raw.prepare("SELECT substr(id_hash, 1, 16) AS ref FROM grants").get() as { ref: string }).ref
+    await h.post("/portal/connect/revoke", { ref }, { cookie })
+    expect(grants()).toEqual([])
+    expect((await h.post(campaigns)).status).toBe(400)
+    expect(grants()).toEqual([])
+  })
+
+  it("ends a totals link once campaigns are agreed to, so it can't take them away", async () => {
+    await ask()
+    const totals = approvalPath()
+    await ask({ scope: "campaigns" })
+    expect((await h.post(approvalPath())).status).toBe(200)
+    expect((await h.post(totals)).status).toBe(400)
+    expect(scopes()).toEqual(["campaigns"])
+  })
+
+  it("counts every such email towards the day's five", async () => {
+    for (let n = 0; n < ASKS_PER_DAY + 2; n++) {
+      await ask({ scope: n % 2 ? "campaigns" : "totals" })
+      later(ASK_GAP_MS)
+    }
+    expect(h.email.sent).toHaveLength(ASKS_PER_DAY)
+  })
+
+  it("shows on the Account page what each site reads", async () => {
+    await connect({ scope: "campaigns" })
+    const cookie = await h.signIn()
+    const html = await (await h.call("/portal/account", { cookie })).text()
+    expect(html).toContain("<th>Site</th><th>Reads</th><th>Connected</th>")
+    expect(html).toContain("<td>partnerkit.example</td><td>Totals and campaigns</td><td>2026-06-01</td>")
+  })
+
+  it("tells sites which scopes it knows", async () => {
+    const res = await service.fetch(new Request(`${ORIGIN}/.well-known/partner-program.json`), h.env, {
+      waitUntil() {},
+    })
+    expect(((await res.json()) as { connect: { scopes: string[] } }).connect.scopes).toEqual(["totals", "campaigns"])
+  })
+})
+
 describe("ending a grant", () => {
   beforeEach(async () => {
     await connect()
@@ -723,7 +936,7 @@ describe("ending a grant", () => {
     await read()
     const html = await (await h.call("/portal/account", { cookie })).text()
     expect(html).toContain("<h2>Connected sites</h2>")
-    expect(html).toContain("<td>partnerkit.example</td><td>2026-06-01</td><td>2026-06-01</td>")
+    expect(html).toContain("<td>partnerkit.example</td><td>Totals</td><td>2026-06-01</td><td>2026-06-01</td>")
     expect(html).toContain('<div class="table" tabindex="0"><table><thead><tr><th>Site</th>')
     const ref = /name="ref" value="([0-9a-f]{16})"><button class="secondary">Disconnect/.exec(html)![1]
     expect(ref).toBe((await sha256Hex(GRANT)).slice(0, 16))
@@ -741,7 +954,7 @@ describe("ending a grant", () => {
     await signed("DELETE", GRANTS, { grant: GRANT })
     const html = await (await h.call("/portal/account", { cookie })).text()
     expect(html).toContain("<h2>Connected sites</h2>")
-    expect(html).toMatch(/only after you approve it from an email we send you\.<\/p>\n<p class="muted">None\.<\/p>/)
+    expect(html).toMatch(/until you approve it from an email we send you\.<\/p>\n<p class="muted">None\.<\/p>/)
   })
 
   it("links to each allowed site that isn't connected, naming this program", async () => {
@@ -858,7 +1071,7 @@ describe("the program description", () => {
 
   it("names the sites allowed and where they ask", async () => {
     const d = await description()
-    expect(d.connect).toEqual({ url: `${ORIGIN}/connect/v1/grants`, sites: [SITE] })
+    expect(d.connect).toEqual({ url: `${ORIGIN}/connect/v1/grants`, sites: [SITE], scopes: ["totals", "campaigns"] })
     expect(problems(loadSchema("partner-program"), d)).toEqual([])
   })
 

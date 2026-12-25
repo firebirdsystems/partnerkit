@@ -29,7 +29,11 @@ describe("CSV downloads", () => {
     await recordPayout(h.env, id, "usd", "PP-3", "admin@x")
     insertCommission(h.db, { id: "pi_2", partner_id: id })
     for (const [path, name, header] of [
-      ["/portal/referrals.csv", "referrals.csv", "id,date,product,plan,amount,currency,state,payable_from,payout_id"],
+      [
+        "/portal/referrals.csv",
+        "referrals.csv",
+        "id,date,product,plan,amount,currency,state,payable_from,payout_id,campaign",
+      ],
       ["/portal/payouts.csv", "payouts.csv", "id,date,amount,currency,paypal_reference,commissions"],
     ]) {
       const res = await get(path)
@@ -51,7 +55,7 @@ describe("referrals.csv", () => {
     const res = await h.call("/portal/referrals.csv?from=2026-03-01&to=2026-03-31", { cookie })
     expect(res.headers.get("Content-Type")).toContain("text/csv")
     const lines = (await res.text()).trim().split("\r\n")
-    expect(lines[0]).toBe("id,date,product,plan,amount,currency,state,payable_from,payout_id")
+    expect(lines[0]).toBe("id,date,product,plan,amount,currency,state,payable_from,payout_id,campaign")
     expect(lines).toHaveLength(2)
     expect(lines[1]).toMatch(/^c_[0-9a-f]{16},2026-03-05,harbor,"'=HYPERLINK\(""x""\)",30\.00,USD,held,/)
   })
@@ -95,7 +99,7 @@ describe("referrals.csv", () => {
       payable_at: "2026-05-04T00:00:00.000Z",
     })
     const line = (await (await get("/portal/referrals.csv")).text()).split("\r\n")[1]
-    expect(line).toMatch(/,30\.00,USD,held,2026-05-04,$/)
+    expect(line).toMatch(/,30\.00,USD,held,2026-05-04,,$/)
   })
 
   it("writes a clawback's negative amount as a number", async () => {

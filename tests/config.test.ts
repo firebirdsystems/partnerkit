@@ -287,6 +287,11 @@ describe("checkProgram", () => {
       product({ promotionCodes: "yes" }),
       "products.widget.promotionCodes must be true or false",
     ],
+    [
+      "countClicks that isn't true or false",
+      product({ countClicks: 1 }),
+      "products.widget.countClicks must be true or false",
+    ],
     ["samples that aren't a list", product({ samples: "Try it" }), "products.widget.samples must be a list of up to 5"],
     ["a blank sample", product({ samples: ["Try it", " "] }), "products.widget.samples must be a list of up to 5"],
     [

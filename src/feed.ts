@@ -2,21 +2,23 @@
  * The partner feed, for scripts and aggregators. See spec/README.md.
  *
  *   GET /feed/v1/summary       Per product: terms, lifetime and this month, balances
+ *   GET /feed/v1/campaigns     Per campaign and product: clicks, and by currency, lifetime and this month
  *   GET /feed/v1/commissions   Referral rows, newest first. ?limit= (1–500, default 100),
  *                              ?cursor= (the previous page's next_cursor), ?since= (the
  *                              next_since from the previous pull's first page)
  *   DELETE /feed/v1/token      Revokes the token the request carries
  *
- * Authorization: Bearer <token>, created on the portal's Account page. A site
- * the partner has connected (connect.ts) reads the summary, and only that, with
- * a request it has signed that names its grant. The feed carries what the portal shows: no customer or Stripe ids. Amounts are
- * in the currency's smallest unit. A change to any field would be /feed/v2/.
+ * Authorization: Bearer <token>, created on the portal's Account page. A site the partner has
+ * connected (connect.ts) signs its requests instead, and reads only the summary, and the campaigns
+ * if the partner agreed to that. The feed carries what the portal shows: no customer or Stripe ids.
+ * Amounts are in the currency's smallest unit. A change to any field would be /feed/v2/.
  */
 
+import { type CampaignTotals, campaignStats } from "./campaigns"
 import { productName } from "./config"
 import type { Env, ExecutionContext } from "./env"
 import { underRateLimit, runAfterResponse, clientIp, json } from "./http"
-import { isSigned, siteRequest } from "./signed"
+import { type Scope, isSigned, siteRequest } from "./signed"
 import { MINUTE_MS, now } from "./time"
 import { TOKEN_PATTERN, base64url, base64urlBytes, sha256Hex } from "./tokens"
 import { monthStart, productSummaries, referralsFor, type Referral } from "./partner-data"
@@ -72,6 +74,7 @@ export async function handleFeed(req: Request, env: Env, ctx: ExecutionContext):
   }
 
   if (url.pathname === "/feed/v1/summary") return json(await summary(env, partner.partner_id), 200, headers)
+  if (url.pathname === "/feed/v1/campaigns") return json(await campaigns(env, partner.partner_id), 200, headers)
   if (url.pathname === "/feed/v1/commissions") {
     const result = await commissions(env, partner.partner_id, url)
     return "error" in result ? json(result, 400, headers) : json(result, 200, headers)
@@ -79,7 +82,7 @@ export async function handleFeed(req: Request, env: Env, ctx: ExecutionContext):
   return json({ error: "Not found." }, 404)
 }
 
-/** The summary for a site's signed request, if the partner approved its grant. */
+/** Answers a site's signed request, as far as the partner approved it. */
 async function grantFeed(
   req: Request,
   env: Env,
@@ -97,20 +100,23 @@ async function grantFeed(
       : tooMany()
   }
   if (signed === "refused" || !signed.grant) return refuse()
-  if (url.pathname !== "/feed/v1/summary")
-    return json({ error: "A grant reads /feed/v1/summary and nothing else." }, 403, headers)
+  const wantsCampaigns = url.pathname === "/feed/v1/campaigns"
+  if (url.pathname !== "/feed/v1/summary" && !wantsCampaigns)
+    return json({ error: "A grant reads /feed/v1/summary and /feed/v1/campaigns, and nothing else." }, 403, headers)
   const hash = await sha256Hex(signed.grant)
   // Before the lookup, so asking about a grant that isn't live is limited too.
   if (!(await underRateLimit(env.FEED_LIMITER, `grant:${hash}`))) return tooMany()
   const grant = await env
     .DB!.prepare(
-      `SELECT g.partner_id, g.last_used_at FROM grants g JOIN partners p ON p.id = g.partner_id
+      `SELECT g.partner_id, g.last_used_at, g.scope FROM grants g JOIN partners p ON p.id = g.partner_id
        WHERE g.id_hash = ? AND g.site = ? AND p.status = 'active'`,
     )
     .bind(hash, signed.site)
-    .first<{ partner_id: number; last_used_at: string | null }>()
+    .first<{ partner_id: number; last_used_at: string | null; scope: Scope }>()
   // The same for a grant still waiting, one that has ended and one that never was.
   if (!grant) return json({ error: "No live grant." }, 403, headers)
+  if (wantsCampaigns && grant.scope !== "campaigns")
+    return json({ error: "The partner hasn't let this site read their campaigns." }, 403, headers)
   // The portal shows only the day a site last read, so one write a day is enough.
   if (grant.last_used_at?.slice(0, 10) !== now().slice(0, 10)) {
     runAfterResponse(
@@ -119,7 +125,7 @@ async function grantFeed(
       env.DB!.prepare("UPDATE grants SET last_used_at = ? WHERE id_hash = ?").bind(now(), hash).run(),
     )
   }
-  return json(await summary(env, grant.partner_id), 200, headers)
+  return json(await (wantsCampaigns ? campaigns : summary)(env, grant.partner_id), 200, headers)
 }
 
 async function summary(env: Env, partnerId: number) {
@@ -140,6 +146,41 @@ async function summary(env: Env, partnerId: number) {
         payable: s.payable,
       })),
     ),
+  }
+}
+
+/** One row for each campaign and product. The partner's plain link has a null `campaign` and `code`. */
+async function campaigns(env: Env, partnerId: number) {
+  const month = monthStart()
+  const [lifetime, thisMonth] = await Promise.all([
+    campaignStats(env, { partnerId }),
+    campaignStats(env, { partnerId, from: month }),
+  ])
+  const counts = (t: CampaignTotals | undefined) => ({
+    referrals: t?.referrals ?? 0,
+    paid_sales: t?.sales ?? 0,
+    earned: t?.earned ?? 0,
+  })
+  return {
+    generated_at: now(),
+    month_start: month,
+    // Anything in the month is also in the lifetime results, so no row is missed.
+    campaigns: lifetime.map((s) => {
+      const inMonth = thisMonth.find((m) => m.code === s.code && m.product === s.product)
+      return {
+        campaign: s.campaign,
+        code: s.code,
+        archived: s.archived,
+        product: s.product,
+        name: productName(s.product),
+        clicks: s.clicks === null ? null : { lifetime: s.clicks, month: inMonth?.clicks ?? 0 },
+        totals: s.totals.map((t) => ({
+          currency: t.currency,
+          lifetime: counts(t),
+          month: counts(inMonth?.totals.find((m) => m.currency === t.currency)),
+        })),
+      }
+    }),
   }
 }
 

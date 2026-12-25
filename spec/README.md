@@ -5,13 +5,14 @@ partner runs, or a registry that lists programs. Three documents, each with a
 JSON Schema beside this file, and one way for a site to be let in by a
 partner ("Connect", below).
 
-| Document            | Address                                                                     | Who may read it   | Schema                               |
-| ------------------- | --------------------------------------------------------------------------- | ----------------- | ------------------------------------ |
-| Program description | `GET /.well-known/partner-program.json`                                     | anyone            | `partner-program.schema.json`        |
-| Program status      | `GET /.well-known/partner-program-status.json`                              | anyone            | `partner-program-status.schema.json` |
-| Partner feed, v1    | `GET /feed/v1/summary`, `GET /feed/v1/commissions`, `DELETE /feed/v1/token` | a partner's token | `feed-v1.schema.json`                |
+| Document            | Address                                                                                               | Who may read it   | Schema                               |
+| ------------------- | ----------------------------------------------------------------------------------------------------- | ----------------- | ------------------------------------ |
+| Program description | `GET /.well-known/partner-program.json`                                                               | anyone            | `partner-program.schema.json`        |
+| Program status      | `GET /.well-known/partner-program-status.json`                                                        | anyone            | `partner-program-status.schema.json` |
+| Partner feed, v1    | `GET /feed/v1/summary`, `GET /feed/v1/campaigns`, `GET /feed/v1/commissions`, `DELETE /feed/v1/token` | a partner's token | `feed-v1.schema.json`                |
 
-A site a partner has connected reads the summary too.
+A site a partner has connected reads the summary too, and the campaigns if
+the partner agreed to that.
 
 The spec has its own version, apart from the software's. The software's
 version is in the description and the status, under `software.version`.
@@ -23,7 +24,8 @@ version is in the description and the status, under `software.version`.
   changed or taken away makes a new spec version.
 - **The feed** is versioned in its path. The fields of a `v1` response are
   fixed: none changed, taken away or added. A change is `/feed/v2/`. An
-  endpoint may be added under `/feed/v1/`; `DELETE /feed/v1/token` was.
+  endpoint may be added under `/feed/v1/`; `DELETE /feed/v1/token` and
+  `GET /feed/v1/campaigns` were.
 
 ## Program description
 
@@ -54,6 +56,8 @@ Everything here is already public on the program's own page.
   "Connect"):
   - `url`: where a site asks, ending in `/connect/v1/grants`
   - `sites[]`: the origins of the sites the program allows
+  - `scopes[]`: what a site can ask to read, `totals` and `campaigns`. A
+    program from before scopes has no such field, and grants totals only.
 
 A partner may have terms of their own; the feed gives those.
 
@@ -93,6 +97,16 @@ there. Amounts are in the currency's smallest unit (cents).
 
 - `GET /feed/v1/summary`: per product and currency, the partner's terms,
   lifetime and this-month totals, and what is held and payable now.
+- `GET /feed/v1/campaigns`: the partner's results by campaign, one row for
+  each campaign and product with a sale or a click. A campaign is a code the
+  partner made beside their main one, for one place they post their link;
+  `campaign` is its name, `code` its code, and `archived` whether the partner
+  has put it away. The row whose `campaign` and `code` are `null` is the
+  partner's plain link. `totals[]` has, for each currency, lifetime and
+  this-month `referrals`, `paid_sales` and `earned`; it is empty when there
+  were clicks and no sale. `clicks` is `null` for a product that doesn't count
+  them; otherwise `lifetime` and `month`.
+  A commission's row in `/feed/v1/commissions` doesn't name its campaign.
 - `GET /feed/v1/commissions`: the partner's commissions, newest first.
   `?limit=` (1 to 500, default 100), `?cursor=` (the previous page's
   `next_cursor`), `?since=` (an ISO time: only rows changed since). For
@@ -117,7 +131,8 @@ For a site that shows a partner what they have earned at several programs,
 without the partner making a token at each. The program's config names the
 sites it allows, and its description repeats them under `connect`. A site
 reads nothing until the partner approves it, and then only that partner's
-`GET /feed/v1/summary`.
+`GET /feed/v1/summary`, and their `GET /feed/v1/campaigns` if that was asked
+for and approved.
 
 **What a site's word is worth.** A site says which email address is asking.
 The program takes that as a reason to send that address one email, and as
@@ -139,6 +154,8 @@ claims:
 - `exp`: when it stops working, in seconds. No more than five minutes
   ahead; a site makes one for each request.
 - `grant`: the grant the request is about, and when asking, `email`
+- `scope`, when asking: `totals` (the default) or `campaigns`, which is the
+  totals and the campaigns
 
 A program keeps a site's keys for ten minutes, and fetches them again at
 once (at most once a minute) for a `kid` it hasn't seen. So a site can
@@ -156,6 +173,14 @@ takes out of the set stops working within ten minutes.
   Asking under a new grant id ends the links sent for the old one. A partner
   is sent five such emails a day at most, whichever sites ask, and the answer
   doesn't say when one wasn't sent.
+- **Asking for campaigns.** With the claim `scope: "campaigns"`, the email
+  and the approval page say that the site would read the partner's campaigns
+  too. Ask only a program whose description lists `campaigns` under
+  `connect.scopes`: an older one ignores the claim and grants totals. To add
+  campaigns to a grant that reads totals, ask again with the scope, under the
+  same grant id or a new one; the grant reads what it did until the partner
+  approves. A grant that reads campaigns isn't asked about again. `400` for
+  a scope that is neither.
 - **The partner approves** on a page of the program's portal, which then
   links to `<the site's origin>/connect/return`. A site should have a page
   there. Approving ends any earlier grant of that partner's to the same
@@ -172,8 +197,11 @@ takes out of the set stops working within ten minutes.
   sends the request.
 - **`GET /feed/v1/summary`**, claim `grant`: the summary, as a feed token
   gets it. `403 { "error": "No live grant." }` for a grant that is waiting,
-  has ended or never was: the three look the same. A grant reads nothing
-  else under `/feed/v1/`.
+  has ended or never was: the three look the same.
+- **`GET /feed/v1/campaigns`**, claim `grant`: the campaigns, for a grant
+  approved with `scope: "campaigns"`. `403` with its own message for a live
+  grant that reads totals only. A grant reads nothing else under
+  `/feed/v1/`.
 - **`DELETE /connect/v1/grants`**, claim `grant`: the site gives the grant
   up. `200 { "revoked": true }` whether or not there was one.
 

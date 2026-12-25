@@ -23,6 +23,7 @@ describe("the schema on D1", () => {
     ).map((t) => t.name)
     expect(tables).toEqual([
       "charges",
+      "clicks",
       "codes",
       "commissions",
       "disputes",
@@ -70,6 +71,13 @@ describe("the schema on D1", () => {
     await add("old-one", "2026-01-01")
     await add("old-two", "2026-02-01")
     await expect(add("second-live", null)).rejects.toThrow(/UNIQUE constraint/)
+    // A campaign's code is live beside the main one.
+    await env.DB.prepare(
+      "INSERT INTO codes (code, partner_id, created_at, campaign) VALUES ('sarah-spring', ?, 'x', 'Spring')",
+    )
+      .bind(id)
+      .run()
+    await expect(add("third-live", null)).rejects.toThrow(/UNIQUE constraint/)
   })
 
   it("gives each commission a random public_id by default", async () => {

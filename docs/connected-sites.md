@@ -14,5 +14,10 @@ approve it there. After that the site reads that partner's totals and nothing
 else. Partners see and disconnect their sites on the portal's Account page,
 which also links them to each named site to start from there.
 
+A site can also ask to read a partner's results by
+[campaign](campaigns.md): each campaign's name and code, with its clicks, new
+customers, sales and earnings. The email and the approval page say so, and a
+partner who approved totals only is asked again before a site reads more.
+
 Name only sites you trust to ask: a named site can have your program send a
 partner a few approval emails a day. Leave `connect` out and no site can ask.

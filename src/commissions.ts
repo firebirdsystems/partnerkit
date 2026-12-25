@@ -137,15 +137,17 @@ export interface Sale {
 }
 
 /**
- * Whether the code belongs to an active partner. With `current`, a code they have since replaced
- * doesn't count.
+ * Whether the code belongs to an active partner. With `current`, it has to be their live main code,
+ * not one they have replaced or a campaign's.
  */
 export async function isActivePartnerCode(env: Env, code: string, current = false): Promise<boolean> {
   const owner = await env
-    .DB!.prepare("SELECT p.status, c.disabled_at FROM codes c JOIN partners p ON p.id = c.partner_id WHERE c.code = ?")
+    .DB!.prepare(
+      "SELECT p.status, c.disabled_at, c.campaign FROM codes c JOIN partners p ON p.id = c.partner_id WHERE c.code = ?",
+    )
     .bind(code)
-    .first<{ status: string; disabled_at: string | null }>()
-  return owner?.status === "active" && !(current && owner.disabled_at !== null)
+    .first<{ status: string; disabled_at: string | null; campaign: string | null }>()
+  return owner?.status === "active" && !(current && (owner.disabled_at !== null || owner.campaign !== null))
 }
 
 /** Whether a code is or was a partner's, whatever has become of them. */
@@ -166,6 +168,18 @@ export async function samePartner(env: Env, a: string, b: string): Promise<boole
     .bind(a, b)
     .first()
   return shared !== null
+}
+
+/** Whether `campaign` is a campaign of the partner whose main code is, or was, `main`. */
+export async function isCampaignOf(env: Env, main: string, campaign: string): Promise<boolean> {
+  const found = await env
+    .DB!.prepare(
+      `SELECT 1 FROM codes m JOIN codes c ON c.partner_id = m.partner_id
+       WHERE m.code = ? AND m.campaign IS NULL AND c.code = ? AND c.campaign IS NOT NULL`,
+    )
+    .bind(main, campaign)
+    .first()
+  return found !== null
 }
 
 /** Credits a subscription's later invoices to the partner whose promotion code was on the first. */

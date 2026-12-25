@@ -39,6 +39,7 @@ export async function resetDb() {
     "paypal_file_rows",
     "commissions",
     "payouts",
+    "clicks",
     "codes",
     "partners",
   ]

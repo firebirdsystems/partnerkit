@@ -7,13 +7,16 @@ import { captureKnownReferral, checkoutReferral, formParams, readReferral, withR
 
 interface Env {
   /** Service binding to the partner program Worker's PartnerLookup entrypoint. */
-  PARTNERS: { partner(code: string): Promise<{ code: string; name: string } | null> }
+  PARTNERS: {
+    partner(code: string): Promise<{ code: string; name: string } | null>
+    visit(code: string | null, product: string): Promise<void>
+  }
   STRIPE_SECRET_KEY: string
   PRICE_ID: string
 }
 
 export default {
-  async fetch(request: Request, env: Env): Promise<Response> {
+  async fetch(request: Request, env: Env, ctx: { waitUntil(promise: Promise<unknown>): void }): Promise<Response> {
     const url = new URL(request.url)
 
     if (request.method === "POST" && url.pathname === "/checkout") {
@@ -38,6 +41,8 @@ export default {
 
     // Every page: keep the code from a partner's link in a cookie.
     const referral = await captureKnownReferral(request, (code) => env.PARTNERS.partner(code))
+    // Only for a product with countClicks: "notes" is its id in the program's config.
+    if (referral.clicked) ctx.waitUntil(env.PARTNERS.visit(referral.code, "notes"))
     const page = new Response("<h1>Pricing</h1>", { headers: { "Content-Type": "text/html; charset=utf-8" } })
     return withReferral(page, referral)
   },

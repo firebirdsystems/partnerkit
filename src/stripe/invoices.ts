@@ -60,7 +60,13 @@ export async function subscriptionInvoice(
       if (!productConfig(product)?.promotionCodes || !subscription) return null
       const kept = await testPromotion(env, test, subscription)
       if (!discounted) return kept
-      const typed = await promotionPartner(env, product, await invoicePromotions(env, product, invoice, id), kept?.code)
+      const typed = await promotionPartner(
+        env,
+        product,
+        await invoicePromotions(env, product, invoice, id),
+        linked,
+        kept?.code,
+      )
       await keepTestPromotion(env, test, subscription, typed)
       return typed
     }
@@ -86,7 +92,13 @@ export async function subscriptionInvoice(
 
   let credit: Credit | null = kept
   if (discounted) {
-    const typed = await promotionPartner(env, product, await invoicePromotions(env, product, invoice, id), kept?.code)
+    const typed = await promotionPartner(
+      env,
+      product,
+      await invoicePromotions(env, product, invoice, id),
+      linked,
+      kept?.code,
+    )
     // The first invoice decides who is credited, each time it is delivered. If it recorded nothing
     // before, resending it can move or drop the credit.
     if (typed) await keepPromotionCredit(env, product, subscription!, typed)

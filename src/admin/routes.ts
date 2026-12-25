@@ -12,7 +12,7 @@ import { render } from "./layout"
 import { type Field, PARTNER_ACTIONS, type PartnerAction, addPartner, partnerAction } from "./partner-actions"
 import { overview, partnerPage } from "./partners"
 import { makePaypalFile, payout, payoutsPage, paypalFile } from "./payouts"
-import { reversedPage, unrecordedPage, yearCsv, yearPage } from "./reports"
+import { campaignsCsv, campaignsPage, reversedPage, unrecordedPage, yearCsv, yearPage } from "./reports"
 import { TEST_PATH, testAction, testPage, testsPage } from "./test"
 
 interface PageRequest {
@@ -27,6 +27,8 @@ const PAGES: Route<PageRequest>[] = [
   [/^\/admin\/partners\/(\d+)$/, ({ env, flash }, id) => partnerPage(env, flash, Number(id))],
   ["/admin/payouts", ({ env, flash }) => payoutsPage(env, flash)],
   ["/admin/payouts.csv", ({ env, query }) => paypalFile(env, query.get("currency"), query.get("at"))],
+  ["/admin/campaigns", ({ env, query }) => campaignsPage(env, query)],
+  ["/admin/campaigns.csv", ({ env, query }) => campaignsCsv(env, query)],
   ["/admin/reversed", ({ env, flash }) => reversedPage(env, flash)],
   ["/admin/unrecorded", ({ env }) => unrecordedPage(env)],
   ["/admin/test", async ({ env }) => render("Test referrals", await testsPage(env))],

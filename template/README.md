@@ -150,6 +150,8 @@ promotion code, or a payment you refund. Nothing is added to the ledger.
   weren't recorded, PayPal files, and public totals
 - [The program page, colors and wording](https://github.com/firebirdsystems/partnerkit/blob/main/docs/customizing.md)
 - [Promotion codes](https://github.com/firebirdsystems/partnerkit/blob/main/docs/promotion-codes.md): crediting a partner without a link
+- [Campaigns and click counts](https://github.com/firebirdsystems/partnerkit/blob/main/docs/campaigns.md): which of a partner's links
+  brings sales
 - [Several products](https://github.com/firebirdsystems/partnerkit/blob/main/docs/products.md): sharing a Stripe account, and retiring a
   product
 - [Another email service](https://github.com/firebirdsystems/partnerkit/blob/main/docs/email.md), such as Resend

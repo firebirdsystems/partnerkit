@@ -6,13 +6,15 @@
 
 import { accountChangedEmail, confirmEmailEmail, loginLinkEmail, sendEmail } from "./email"
 import { program, programName, cookieDays, offeredProducts, productConfig, productName, programPath } from "./config"
+import { CAMPAIGN_NAME_MAX, archiveCampaign, campaignStats, campaignsOf, endingRoom, makeCampaign } from "./campaigns"
+import { campaignName, campaignTable, rangeForm } from "./campaign-view"
 import { approvalPage, approve, connectSection, disconnect } from "./connect"
 import { isUniqueViolation } from "./d1"
 import { siteUrl, type Env, type ExecutionContext } from "./env"
 import { underRateLimit, runAfterResponse, clientIp, json, readForm } from "./http"
 import { PARTNER_FIELDS_HELP, PAYPAL_CHANGE_HOLD_MS, foldEmail, partnerFields, validEmail } from "./partner-fields"
 import { type Route, route } from "./routes"
-import { DAY_MS, MINUTE_MS, now } from "./time"
+import { DAY_MS, MINUTE_MS, dateRange, now } from "./time"
 import { TOKEN_PATTERN, newToken, sha256Hex } from "./tokens"
 import { back, banner, day, errorPage, esc, money, page, percent, redirect, stateLabel, stateText, table } from "./html"
 import { csv, toSpreadsheetNumber } from "./csv"
@@ -56,6 +58,7 @@ const SESSION_TTL = 30 * DAY_MS
 const NAV: [string, string][] = [
   ["/portal", "Overview"],
   ["/portal/links", "Your links"],
+  ["/portal/campaigns", "Campaigns"],
   ["/portal/referrals", "Referrals"],
   ["/portal/payouts", "Payouts"],
   ["/portal/account", "Account"],
@@ -113,6 +116,7 @@ interface PageRequest {
 const PAGES: Route<PageRequest>[] = [
   ["/portal", ({ env, partner, flash }) => overview(env, partner, flash)],
   ["/portal/links", ({ env, partner }) => linksPage(env, partner)],
+  ["/portal/campaigns", ({ env, partner, url, flash }) => campaignsPage(env, partner, url, flash)],
   ["/portal/referrals", ({ env, partner, url }) => referralsPage(env, partner, url)],
   ["/portal/referrals.csv", ({ env, partner, url }) => referralsCsv(env, partner, url)],
   [REFERRAL_PATH, ({ env, partner }, id) => referralPage(env, partner, id)],
@@ -130,6 +134,9 @@ interface FormRequest {
 }
 
 const FORMS: Route<FormRequest>[] = [
+  ["/portal/campaigns", ({ env, partner, field }) => newCampaign(env, partner, field("name"), field("ending"))],
+  ["/portal/campaigns/archive", ({ env, partner, field }) => setArchived(env, partner, field("code"), true)],
+  ["/portal/campaigns/restore", ({ env, partner, field }) => setArchived(env, partner, field("code"), false)],
   ["/portal/account", ({ env, ctx, origin, partner, field }) => saveAccount(env, ctx, origin, partner, field)],
   ["/portal/feed-token", ({ env, origin, partner, field }) => newFeedToken(env, origin, partner, field("label"))],
   ["/portal/feed-token/revoke", ({ env, partner, field }) => revokeFeedToken(env, partner, field("ref"))],
@@ -435,10 +442,97 @@ ${samples.join("\n")}</div>`
 <p>Your code is <code>${esc(code.toUpperCase())}</code>. Any page on ${products.length === 1 ? "the site" : products.length === 2 ? "either site" : "any of the sites"} works with <code>?ref=${esc(code)}</code> on the end,
 and a reader who arrives through your link is credited to you for ${cookieDays()} days.</p>
 <div class="cards">${sections.join("")}</div>
+<p>To see which of your posts, emails or videos bring sales, make a link for each one under <a href="/portal/campaigns">Campaigns</a>.</p>
 ${materials}
 <h2>The terms</h2>
 <ul>${[...terms.map(termsText), ...commonTerms(currencies.map((c) => c.currency))].map((t) => `<li>${esc(t)}</li>`).join("")}</ul>`,
   )
+}
+
+async function campaignsPage(env: Env, partner: SessionPartner, url: URL, flash: string): Promise<Response> {
+  const range = dateRange(url.searchParams)
+  const [main, campaigns, stats] = await Promise.all([
+    liveCode(env, partner.id),
+    campaignsOf(env, partner.id),
+    campaignStats(env, { partnerId: partner.id, ...range }),
+  ])
+  const products = offeredProducts()
+  const live = campaigns.filter((c) => c.disabled_at === null)
+  const archived = campaigns.filter((c) => c.disabled_at !== null)
+  const cards = live.map((c, i) => {
+    const links = products.map(([, product], n) => {
+      const id = `campaign-${i}-${n}`
+      return `<label class="muted" for="${id}">${products.length > 1 ? `${esc(product.name)} link` : "Link"}</label>
+<div class="copy"><input id="${id}" readonly value="${esc(referralLink(product, c.code))}"><button type="button" data-copy="${id}">Copy</button></div>`
+    })
+    return `<div class="card"><h2>${campaignName({ ...c, archived: false })}</h2>
+${links.join("\n")}
+<form method="post" action="/portal/campaigns/archive"><input type="hidden" name="code" value="${esc(c.code)}"><button class="secondary">Archive</button></form></div>`
+  })
+  const archivedRows = archived.map((c) => [
+    esc(c.campaign),
+    `<code>${esc(c.code)}</code>`,
+    esc(day(c.disabled_at)),
+    `<form method="post" action="/portal/campaigns/restore"><input type="hidden" name="code" value="${esc(c.code)}"><button class="secondary">Restore</button></form>`,
+  ])
+  const room = main ? endingRoom(main) : 0
+  const form = !main
+    ? `<p class="msg err">Your account has no live code. Reply to your welcome email and we'll sort it out.</p>`
+    : `<form class="stack" method="post" action="/portal/campaigns">
+  <label>Name <span class="muted">(for you to know it by)</span> <input name="name" required maxlength="${CAMPAIGN_NAME_MAX}" placeholder="Spring newsletter"></label>
+  ${
+    room >= 1
+      ? `<label>Ending for its code <span class="muted">(after ${esc(main)}-, up to ${room} character${room === 1 ? "" : "s"}; leave blank for a random code)</span> <input name="ending" maxlength="${room}" pattern="[A-Za-z0-9_\\-]+" placeholder="spring"></label>`
+      : `<p class="muted">Your code is too long to add an ending to, so the campaign gets a random code, like campaign-7k2m9qxa4c.</p>`
+  }
+  <button>Make the campaign</button>
+</form>`
+  return render(
+    "Campaigns",
+    `${flash}
+<h1>Campaigns</h1>
+<p>A campaign is a link of its own for one place you post it: a newsletter issue, a video, your profile. Sales by it are credited to you like any other,
+and counted on their own here, so you can see what works.</p>
+<h2>Results <span class="muted">${range.from || range.to ? "in the dates shown" : "so far"}</span></h2>
+<p>${rangeForm("/portal/campaigns", url.searchParams)}</p>
+${campaignTable(stats)}
+<p class="muted">New customers are counted for the link their first payment came by, and Earned is after refunds, each on the day it was taken off. Sales by your plain link are under No campaign.
+Where clicks are counted, conversion is new customers for each click; it is approximate, since a reader may click in one month and buy in the next.
+It is left out where a new customer typed a promotion code, who may not have clicked.</p>
+<h2>Your campaigns</h2>
+${cards.length ? `<div class="cards">${cards.join("")}</div>` : `<p class="muted">None yet.</p>`}
+<h2>A new campaign</h2>
+${form}
+<p class="muted">Only you and ${esc(program().company)} see a campaign's name, unless you let a connected site read your campaigns or give someone a feed token. The ending is part of the link, so readers can see it.
+Copy each link from this page: a code typed by hand that isn't one of yours credits nobody.</p>
+${
+  archivedRows.length
+    ? `<h2>Archived</h2>
+<p class="muted">Links you have already posted still credit you.</p>
+${table(["Name", "Code", "Archived", ""], archivedRows)}`
+    : ""
+}`,
+  )
+}
+
+async function newCampaign(env: Env, partner: SessionPartner, name: string, ending: string): Promise<Response> {
+  const made = await makeCampaign(env, partner, name, ending)
+  // Signed out since the request was let in.
+  if (!made) return new Response("Forbidden", { status: 403 })
+  return "error" in made
+    ? back("/portal/campaigns", "err", made.error)
+    : back("/portal/campaigns", "msg", `Made. Its code is ${made.code}, and its links are below.`)
+}
+
+async function setArchived(env: Env, partner: SessionPartner, code: string, archive: boolean): Promise<Response> {
+  const changed = await archiveCampaign(env, partner, code, archive)
+  const [msg, err] = archive
+    ? ["Archived. Its links still credit you.", "That campaign was already archived."]
+    : [
+        "Restored. It is back among your campaigns.",
+        "That campaign couldn't be restored. Archive another first if you have as many as an account can hold.",
+      ]
+  return changed ? back("/portal/campaigns", "msg", msg) : back("/portal/campaigns", "err", err)
 }
 
 const referralCells = (r: Referral) => [
@@ -450,18 +544,7 @@ const referralCells = (r: Referral) => [
   `<a href="/portal/referrals/${esc(r.id)}">Details</a>`,
 ]
 
-/** Parses ?from= and ?to= (YYYY-MM-DD, both inclusive) into ISO instants for the queries. */
-function range(url: URL): { from?: string; to?: string } {
-  const date = (k: string) => {
-    const v = url.searchParams.get(k) ?? ""
-    return /^\d{4}-\d{2}-\d{2}$/.test(v) && !Number.isNaN(Date.parse(v)) ? new Date(v) : null
-  }
-  const from = date("from")
-  const to = date("to")
-  return { from: from?.toISOString(), to: to ? new Date(to.getTime() + DAY_MS).toISOString() : undefined }
-}
-
-const rangeForm = (action: string) => `<form class="inline" method="get" action="${action}">
+const downloadForm = (action: string) => `<form class="inline" method="get" action="${action}">
   <label class="muted">From <input type="date" name="from"></label>
   <label class="muted">To <input type="date" name="to"></label>
   <button class="secondary">Download CSV</button></form>`
@@ -469,14 +552,25 @@ const rangeForm = (action: string) => `<form class="inline" method="get" action=
 async function referralsPage(env: Env, partner: SessionPartner, url: URL): Promise<Response> {
   const payout = url.searchParams.get("payout")
   // A single payout is shown in full, so it can be checked against what PayPal paid.
-  const rows = await referralsFor(env, partner.id, payout ? { payoutId: payout } : { limit: 500 })
+  const rows = await referralsFor(env, partner.id, {
+    campaign: true,
+    ...(payout ? { payoutId: payout } : { limit: 500 }),
+  })
+  const headers = ["Date", "Product", "Plan", "Amount", "State", ""]
+  const cells = rows.map(referralCells)
+  // Partners who don't use campaigns don't get the column.
+  const campaigns = rows.some((r) => r.campaign != null)
+  if (campaigns) {
+    headers.splice(2, 0, "Campaign")
+    rows.forEach((r, i) => cells[i]!.splice(2, 0, esc(r.campaign ?? "")))
+  }
   return render(
     "Referrals",
     `<h1>Referrals${payout ? ` <span class="muted">in payout ${esc(payout)}</span>` : ""}</h1>
 <p class="muted">One row per payment that named your code${payout ? "" : ", newest first (the latest 500; the CSV has them all)"}.
 We never show who the customer was.</p>
-<p>${rangeForm("/portal/referrals.csv")}</p>
-${table(["Date", "Product", "Plan", "Amount", "State", ""], rows.map(referralCells), [3])}`,
+<p>${downloadForm("/portal/referrals.csv")}</p>
+${table(headers, cells, [headers.indexOf("Amount")])}`,
   )
 }
 
@@ -503,16 +597,17 @@ async function payoutsPage(env: Env, partner: SessionPartner): Promise<Response>
     "Payouts",
     `<h1>Payouts</h1>
 <p class="muted">Sent through PayPal${partner.paypal_email ? ` to ${esc(partner.paypal_email)}` : ""}. The PayPal reference matches the transaction in your PayPal account.</p>
-<p>${rangeForm("/portal/payouts.csv")}</p>
+<p>${downloadForm("/portal/payouts.csv")}</p>
 ${table(["Date", "Amount", "PayPal reference", "Covers"], rows, [1])}`,
   )
 }
 
 async function referralsCsv(env: Env, partner: SessionPartner, url: URL): Promise<Response> {
-  const rows = await referralsFor(env, partner.id, range(url))
+  const rows = await referralsFor(env, partner.id, { campaign: true, ...dateRange(url.searchParams) })
   return csv(
     "referrals.csv",
-    ["id", "date", "product", "plan", "amount", "currency", "state", "payable_from", "payout_id"],
+    // Add new columns at the end, so partners' spreadsheets keep working.
+    ["id", "date", "product", "plan", "amount", "currency", "state", "payable_from", "payout_id", "campaign"],
     rows.map((r) => [
       r.id,
       day(r.paid_at),
@@ -523,12 +618,13 @@ async function referralsCsv(env: Env, partner: SessionPartner, url: URL): Promis
       stateText(r.state, r.reversed_reason),
       day(r.payable_at),
       r.payout_id,
+      r.campaign ?? null,
     ]),
   )
 }
 
 async function payoutsCsv(env: Env, partner: SessionPartner, url: URL): Promise<Response> {
-  const rows = await payoutsFor(env, partner.id, range(url))
+  const rows = await payoutsFor(env, partner.id, dateRange(url.searchParams))
   return csv(
     "payouts.csv",
     ["id", "date", "amount", "currency", "paypal_reference", "commissions"],
@@ -590,8 +686,8 @@ async function accountPage(
   <button>Save</button>
 </form>
 <h2>Feed</h2>
-<p class="muted">For a script or a dashboard that tracks several programs: <code>GET /feed/v1/summary</code> and
-<code>GET /feed/v1/commissions</code> on this site, with <code>Authorization: Bearer &lt;token&gt;</code>.
+<p class="muted">For a script or a dashboard that tracks several programs: <code>GET /feed/v1/summary</code>,
+<code>GET /feed/v1/campaigns</code> and <code>GET /feed/v1/commissions</code> on this site, with <code>Authorization: Bearer &lt;token&gt;</code>.
 The fields are listed on <a href="${esc(siteUrl(env, `${programPath()}#feed`))}">the partner program page</a>.
 Give each thing that reads the feed a token of its own, so one can be revoked without stopping the others.</p>
 ${freshSection}

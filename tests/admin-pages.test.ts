@@ -160,7 +160,7 @@ describe("partner page", () => {
     expect(html).not.toContain("Declined application.")
     expect(html).toContain(">Re-enable</button></form></div>")
     // No new-code form under the codes either.
-    expect(html).toContain(`<p class="muted">None.</p>\n\n<h2>Commissions</h2>`)
+    expect(html).toContain(`<p class="muted">None.</p>\n\n<h2>Campaigns</h2>`)
     // No PayPal hold notice between the heading and the buttons.
     expect(html).toMatch(/<\/h1>\n\n<div><form/)
   })

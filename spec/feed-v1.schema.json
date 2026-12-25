@@ -107,6 +107,114 @@
         }
       }
     },
+    "campaigns": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["generated_at", "month_start", "campaigns"],
+      "properties": {
+        "generated_at": {
+          "type": "string",
+          "pattern": "^\\d{4}-\\d{2}-\\d{2}T\\d{2}:\\d{2}:\\d{2}(\\.\\d+)?Z$"
+        },
+        "month_start": {
+          "type": "string",
+          "pattern": "^\\d{4}-\\d{2}-\\d{2}T\\d{2}:\\d{2}:\\d{2}(\\.\\d+)?Z$"
+        },
+        "campaigns": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["campaign", "code", "archived", "product", "name", "clicks", "totals"],
+            "properties": {
+              "campaign": {
+                "type": ["string", "null"],
+                "minLength": 1
+              },
+              "code": {
+                "type": ["string", "null"],
+                "pattern": "^[a-z0-9_-]{4,64}$"
+              },
+              "archived": {
+                "type": "boolean"
+              },
+              "product": {
+                "type": "string",
+                "pattern": "^[a-z][a-z0-9_]{0,31}$"
+              },
+              "name": {
+                "type": "string"
+              },
+              "clicks": {
+                "type": ["object", "null"],
+                "additionalProperties": false,
+                "required": ["lifetime", "month"],
+                "properties": {
+                  "lifetime": {
+                    "type": "integer",
+                    "minimum": 0
+                  },
+                  "month": {
+                    "type": "integer",
+                    "minimum": 0
+                  }
+                }
+              },
+              "totals": {
+                "type": "array",
+                "items": {
+                  "type": "object",
+                  "additionalProperties": false,
+                  "required": ["currency", "lifetime", "month"],
+                  "properties": {
+                    "currency": {
+                      "type": "string",
+                      "pattern": "^[a-z]{3}$"
+                    },
+                    "lifetime": {
+                      "type": "object",
+                      "additionalProperties": false,
+                      "required": ["referrals", "paid_sales", "earned"],
+                      "properties": {
+                        "referrals": {
+                          "type": "integer",
+                          "minimum": 0
+                        },
+                        "paid_sales": {
+                          "type": "integer",
+                          "minimum": 0
+                        },
+                        "earned": {
+                          "type": "integer"
+                        }
+                      }
+                    },
+                    "month": {
+                      "type": "object",
+                      "additionalProperties": false,
+                      "required": ["referrals", "paid_sales", "earned"],
+                      "properties": {
+                        "referrals": {
+                          "type": "integer",
+                          "minimum": 0
+                        },
+                        "paid_sales": {
+                          "type": "integer",
+                          "minimum": 0
+                        },
+                        "earned": {
+                          "type": "integer"
+                        }
+                      }
+                    }
+                  }
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "commissions": {
       "type": "object",
       "additionalProperties": false,

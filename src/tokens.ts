@@ -22,3 +22,15 @@ export async function sha256Hex(text: string): Promise<string> {
   const digest = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(text))
   return [...new Uint8Array(digest)].map((b) => b.toString(16).padStart(2, "0")).join("")
 }
+
+/** Without the letters and digits that are easily mistaken for one another. */
+const CLEAR_LETTERS = "abcdefghjkmnpqrstuvwxyz23456789"
+
+export function randomLetters(length: number): string {
+  // 31 letters: 248 is the largest multiple under 256, so none comes up more than another.
+  let out = ""
+  while (out.length < length)
+    for (const byte of crypto.getRandomValues(new Uint8Array(16)))
+      if (byte < 248 && out.length < length) out += CLEAR_LETTERS[byte % CLEAR_LETTERS.length]
+  return out
+}

@@ -101,10 +101,20 @@ export interface ProductSummary {
  * SQL for the sale that commission row `c` belongs to. Adjustments and the several payments of one
  * invoice all belong to one sale.
  */
-const saleOf = (c: string) => {
+export const saleOf = (c: string) => {
   const row = `coalesce(${c}.parent_id, ${c}.id)`
   return `CASE WHEN instr(${row}, ':pay:') > 0 THEN substr(${row}, 1, instr(${row}, ':pay:') - 1) ELSE ${row} END`
 }
+
+/**
+ * SQL that is true for a sale `c` that stood: not reversed, and not refunded in full after it was
+ * paid out (that reversal is a separate adjustment row, so the sale's net is its amount plus its
+ * adjustments). A sale that earned nothing to begin with (a 0% rate) stands unless reversed.
+ */
+export const stood = (c: string) =>
+  `${c}.parent_id IS NULL AND ${c}.state <> 'reversed' AND ${c}.reversed_reason IS NOT 'outside_window'
+     AND (${c}.earned_cents = 0 OR ${c}.amount_cents + coalesce(
+       (SELECT SUM(a.amount_cents) FROM commissions a WHERE a.parent_id = ${c}.id AND a.state <> 'reversed'), 0) > 0)`
 
 /** Totals per product and currency. Self-referrals are left out; the referrals list still shows them. */
 export async function summaryFor(env: Env, partnerId: number, monthStart: string): Promise<ProductSummary[]> {
@@ -115,13 +125,7 @@ export async function summaryFor(env: Env, partnerId: number, monthStart: string
            ${saleOf("c")} AS sale,
            -- When that sale was paid. An adjustment has its own, later, paid_at.
            coalesce(r.paid_at, c.paid_at) AS sale_at,
-           -- A sale that stood: not reversed, and not refunded in full after it
-           -- was paid out (that reversal is a separate adjustment row, so the
-           -- sale's net is its amount plus its adjustments). A sale that earned
-           -- nothing to begin with (a 0% rate) stands unless reversed.
-           c.parent_id IS NULL AND c.state <> 'reversed' AND c.reversed_reason IS NOT 'outside_window'
-             AND (c.earned_cents = 0 OR c.amount_cents + coalesce(
-             (SELECT SUM(a.amount_cents) FROM commissions a WHERE a.parent_id = c.id AND a.state <> 'reversed'), 0) > 0) AS stood
+           ${stood("c")} AS stood
          FROM commissions c LEFT JOIN payouts po ON po.id = c.payout_id
            LEFT JOIN commissions r ON r.id = c.parent_id
          WHERE c.partner_id = ?1 AND c.reversed_reason IS NOT 'self_referral'
@@ -245,7 +249,11 @@ export interface Referral {
 const REFERRAL_COLUMNS = `'c_' || public_id AS id, product, plan, paid_at, payable_at, amount_cents, currency, state,
   reversed_reason, payout_id, updated_at`
 
+const CAMPAIGN_OF = "(SELECT k.campaign FROM codes k WHERE k.code = commissions.code)"
+
 interface ReferralQuery {
+  /** Adds each row's `campaign`. Not for the feed, whose v1 rows are fixed. */
+  campaign?: boolean
   /** Paid on or after `from` and before `to` (ISO instants). */
   from?: string
   to?: string
@@ -259,7 +267,11 @@ interface ReferralQuery {
 }
 
 /** Newest first, ordered by (paid_at, id) so a cursor is stable. */
-export async function referralsFor(env: Env, partnerId: number, q: ReferralQuery = {}): Promise<Referral[]> {
+export async function referralsFor(
+  env: Env,
+  partnerId: number,
+  q: ReferralQuery = {},
+): Promise<(Referral & { campaign?: string | null })[]> {
   const where = ["partner_id = ?"]
   const binds: unknown[] = [partnerId]
   const filter = (sql: string, value: unknown) => {
@@ -276,11 +288,11 @@ export async function referralsFor(env: Env, partnerId: number, q: ReferralQuery
   }
   const { results } = await env
     .DB!.prepare(
-      `SELECT ${REFERRAL_COLUMNS} FROM commissions WHERE ${where.join(" AND ")}
+      `SELECT ${REFERRAL_COLUMNS}${q.campaign ? `, ${CAMPAIGN_OF} AS campaign` : ""} FROM commissions WHERE ${where.join(" AND ")}
        ORDER BY paid_at DESC, public_id DESC LIMIT ?`,
     )
     .bind(...binds, q.limit ?? -1)
-    .all<Referral>()
+    .all<Referral & { campaign?: string | null }>()
   return results
 }
 
@@ -332,6 +344,8 @@ export interface ReferralDetail extends Referral {
   invoice: { payments: number; basis_cents: number; earned_cents: number } | null
   /** The window, in months, the sale was recorded under. Null: no limit. */
   window_months: number | null
+  /** The campaign's name. Null: the partner's plain link. */
+  campaign: string | null
   /** When its payout was sent, if it is in one. */
   payout_at: string | null
   /** Rows that took some back, or returned it, after the sale was paid out. Oldest first. */
@@ -349,7 +363,7 @@ export async function referralDetail(env: Env, partnerId: number, id: string): P
   >([
     db
       .prepare(
-        `SELECT ${REFERRAL_COLUMNS}, basis_cents, rate_bps, earned_cents, window_months,
+        `SELECT ${REFERRAL_COLUMNS}, basis_cents, rate_bps, earned_cents, window_months, ${CAMPAIGN_OF} AS campaign,
            (SELECT po.paid_at FROM payouts po WHERE po.id = commissions.payout_id) AS payout_at
          FROM commissions WHERE partner_id = ?1 AND id = ${sale}`,
       )
@@ -381,10 +395,10 @@ export function referralLink(product: ProductConfig, code: string): string {
   return url.href
 }
 
-/** The partner's live code. The codes_one_live_per_partner index allows only one. */
+/** The partner's live main code. The codes_one_live_per_partner index allows only one. */
 export async function liveCode(env: Env, partnerId: number): Promise<string | null> {
   const row = await env
-    .DB!.prepare("SELECT code FROM codes WHERE partner_id = ? AND disabled_at IS NULL")
+    .DB!.prepare("SELECT code FROM codes WHERE partner_id = ? AND disabled_at IS NULL AND campaign IS NULL")
     .bind(partnerId)
     .first<{ code: string }>()
   return row?.code ?? null

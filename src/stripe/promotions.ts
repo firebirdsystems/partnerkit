@@ -1,7 +1,7 @@
 /** Crediting a sale by a partner's Stripe promotion code. */
 
 import { normalizeCode } from "../codes"
-import { type Credit, isActivePartnerCode, samePartner } from "../commissions"
+import { type Credit, isActivePartnerCode, isCampaignOf, samePartner } from "../commissions"
 import type { Product } from "../config"
 import type { Env } from "../env"
 import { stripeRead } from "./api"
@@ -19,12 +19,17 @@ const promotionsOf = (discounts: unknown): unknown[] =>
  * if its metadata.referral_code is an active partner's code, or its text is their current code. Any
  * other credits nobody, and the link's code still counts.
  *
+ * `linked` is the link's code. If it is a campaign of the partner the promotion code credits, the
+ * campaign keeps the sale, unless the promotion code names a campaign itself. A newsletter can have
+ * both the campaign's link and "use code SARAH".
+ *
  * `kept` is the code the subscription is already credited to, when its first invoice is read again.
  */
 export async function promotionPartner(
   env: Env,
   product: Product,
   promotions: unknown[],
+  linked: string | null,
   kept: string | null = null,
 ): Promise<(Credit & { promotionCode: string }) | null> {
   for (const named of promotions.slice(0, MAX_PROMOTIONS)) {
@@ -38,19 +43,24 @@ export async function promotionPartner(
       ))
     const typed = str(promotion.code)
     if (!typed) continue
-    // Metadata names a partner on purpose, so any of their codes will do. Text may match by
-    // coincidence, so it has to be their current code. For the partner already credited (`kept`),
-    // neither has to be active or current: changing code or being disabled for a while shouldn't
-    // lose them the subscription.
+    // Metadata names a partner on purpose, so any of their codes will do, a campaign's included.
+    // Text may match by coincidence, so it has to be their current main code. For the partner already
+    // credited (`kept`), neither has to be active or current: changing code or being disabled for a
+    // while shouldn't lose them the subscription.
     const stated = normalizeCode(obj(promotion.metadata)?.referral_code)
     const spelled = normalizeCode(typed)
     const code =
       stated && ((kept !== null && (await samePartner(env, stated, kept))) || (await isActivePartnerCode(env, stated)))
         ? stated
-        : spelled && (spelled === kept || (await isActivePartnerCode(env, spelled, true)))
+        : spelled &&
+            (spelled === kept ||
+              (kept !== null && (await isCampaignOf(env, spelled, kept))) ||
+              (await isActivePartnerCode(env, spelled, true)))
           ? spelled
           : null
-    if (code) return { code, promotionCode: typed.slice(0, 200) }
+    if (!code) continue
+    const campaign = linked !== null && (await isCampaignOf(env, code, linked))
+    return { code: campaign ? linked : code, promotionCode: typed.slice(0, 200) }
   }
   return null
 }

@@ -2,7 +2,8 @@
  * For a product's own site: carries a partner's code from the link a visitor arrives on to the
  * Stripe checkout where they pay. It uses only the standard Request and Response.
  *
- *   captureReferral   on a page request, finds ?ref=<code> and returns the Set-Cookie header that keeps it
+ *   captureReferral   on a page request, finds ?ref=<code> and returns the Set-Cookie header that keeps it,
+ *                     and whether to count the visit as a click
  *   readReferral      at checkout, reads the code back from the cookie
  *   checkoutReferral  adds the code to the Checkout Session parameters
  */
@@ -73,15 +74,26 @@ export interface Referral {
    * expires an older host-only cookie, which the browser would otherwise keep sending beside the new one.
    */
   setCookies: string[]
+  /**
+   * Whether to count this request as a click, with the lookup binding's visit(code, product). True for a
+   * visit by a link whose code isn't in the visitor's cookie yet, so a reload isn't counted. Nor is a browser's
+   * prefetch, or the visit after it, which finds the cookie already set.
+   */
+  clicked: boolean
 }
+
+/** A browser loading the page ahead of time, which the visitor may never see. */
+const isPrefetch = (req: Request) =>
+  /prefetch|prerender/i.test(`${req.headers.get("Sec-Purpose") ?? ""} ${req.headers.get("Purpose") ?? ""}`)
 
 /** Accepts any value that could be a code. A link with an invalid code sets nothing and keeps an earlier cookie. */
 export function captureReferral(req: Request, opts: ReferralOptions = {}): Referral {
   const { param, set } = settings(opts)
   const linked = referralCode(new URL(req.url).searchParams.get(param))
-  if (!linked) return { code: readReferral(req, opts), setCookies: [] }
+  const held = readReferral(req, opts)
+  if (!linked) return { code: held, setCookies: [], clicked: false }
   // HttpOnly because page scripts don't need it. Lax so it survives the visitor returning from another site.
-  return { code: linked, setCookies: set(linked) }
+  return { code: linked, setCookies: set(linked), clicked: req.method === "GET" && linked !== held && !isPrefetch(req) }
 }
 
 /**
@@ -102,7 +114,7 @@ export async function captureKnownReferral(
   } catch {
     return referral
   }
-  return { code: readReferral(req, opts), setCookies: [] }
+  return { code: readReferral(req, opts), setCookies: [], clicked: false }
 }
 
 /**

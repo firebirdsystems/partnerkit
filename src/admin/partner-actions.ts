@@ -210,7 +210,10 @@ async function replaceCode({ db, p, here, stamp, field }: ActionRequest): Promis
   if (maybeTestCode(code)) return back(here, "err", TEST_CODE_HELP)
   try {
     await db.batch([
-      db.prepare("UPDATE codes SET disabled_at = ? WHERE partner_id = ? AND disabled_at IS NULL").bind(stamp, p.id),
+      // Campaigns keep their codes.
+      db
+        .prepare("UPDATE codes SET disabled_at = ? WHERE partner_id = ? AND disabled_at IS NULL AND campaign IS NULL")
+        .bind(stamp, p.id),
       db.prepare("INSERT INTO codes (code, partner_id, created_at) VALUES (?, ?, ?)").bind(code, p.id, stamp),
     ])
   } catch (err) {

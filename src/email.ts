@@ -5,6 +5,7 @@ import { CODE_HELP } from "./codes"
 import type { Env } from "./env"
 import { esc } from "./html"
 import { isSvg, palette } from "./look"
+import type { Scope } from "./signed"
 
 /** A link of the service's own. `label` is what its button says in a branded email. */
 export interface Link {
@@ -112,16 +113,17 @@ export function confirmEmailEmail(to: string, name: string, link: string): Messa
 }
 
 /** `host` is the site's, from the config. */
-export function connectEmail(to: string, name: string, host: string, link: string): Message {
+export function connectEmail(to: string, name: string, host: string, link: string, scope: Scope = "totals"): Message {
   const { company } = program()
+  const campaigns = scope === "campaigns"
   return {
     to,
-    subject: `${host} asked to show your ${company} earnings`,
+    subject: `${host} asked to show your ${company} ${campaigns ? "earnings and campaigns" : "earnings"}`,
     paragraphs: [
       `Hi ${name},`,
-      `Someone signed in at ${host} with this email address asked it to show what you've earned as a ${company} partner. If that was you, open this link and approve. It works once, within 24 hours.`,
+      `Someone signed in at ${host} with this email address asked it to show what you've earned as a ${company} partner${campaigns ? ", and how each of your campaigns did" : ""}. If that was you, open this link and approve. It works once, within 24 hours.`,
       { url: link, label: "Review the request" },
-      `${host} would be able to read your earnings totals here and nothing else. It can't change your account, and it sees no customer. You can disconnect it at any time on your portal's Account page.`,
+      `${host} would be able to read ${campaigns ? "your earnings totals here and your results by campaign, with each campaign's name and code," : "your earnings totals here"} and nothing else. It can't change your account, and it sees no customer. You can disconnect it at any time on your portal's Account page.`,
       "If you didn't ask for this, ignore this email and nothing is shared.",
     ],
   }

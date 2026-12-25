@@ -36,3 +36,6 @@ to add. This page covers the other cases.
   ```jsonc
   "services": [{ "binding": "PARTNERS", "service": "partner-program", "entrypoint": "PartnerLookup" }]
   ```
+
+- To show partners how many visitors their links bring, see
+  [Counting clicks](campaigns.md#counting-clicks).

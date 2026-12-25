@@ -11,6 +11,7 @@
  *   htu   its address without the query, so a request to read can't be used to revoke
  *   exp   when it stops working: no more than MAX_LIFE_MS after it was made
  *   email (asking a partner) or grant (reading, or giving a grant up)
+ *   scope what is asked for, when asking: "totals" (the default) or "campaigns"
  */
 
 import { connectSites } from "./config"
@@ -97,7 +98,13 @@ export interface SiteRequest {
   /** Folded, and the shape of an address. */
   email: string | null
   grant: string | null
+  /** Null for a value that isn't a scope. */
+  scope: Scope | null
 }
+
+/** What a site may read: "totals" is the feed's summary, and "campaigns" adds results by campaign. */
+export type Scope = "totals" | "campaigns"
+export const SCOPES: Scope[] = ["totals", "campaigns"]
 
 /** The verified request, or "refused", or "unreachable" if the site's keys couldn't be fetched. */
 export async function siteRequest(req: Request): Promise<SiteRequest | "refused" | "unreachable"> {
@@ -144,5 +151,7 @@ export async function siteRequest(req: Request): Promise<SiteRequest | "refused"
     site,
     email: validEmail(email) ? email : null,
     grant: typeof claims.grant === "string" && GRANT.test(claims.grant) ? claims.grant : null,
+    // Sites from before scopes send none.
+    scope: claims.scope === undefined ? "totals" : (SCOPES.find((scope) => scope === claims.scope) ?? null),
   }
 }

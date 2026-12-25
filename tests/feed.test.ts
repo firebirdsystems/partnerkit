@@ -1,4 +1,4 @@
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
+import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from "vitest"
 import { configure, program } from "../src/config"
 import { base64url } from "../src/tokens"
 import { feedHarness, type FeedHarness } from "./helpers/feed-harness"
@@ -209,12 +209,159 @@ describe("commissions", () => {
   })
 })
 
+describe("campaigns", () => {
+  const example = program()
+  afterEach(() => void configure(example))
+  beforeEach(() => {
+    vi.useFakeTimers({ toFake: ["Date"], now: new Date("2026-03-20T12:00:00.000Z") })
+    h.db.raw.exec(`INSERT INTO codes (code, partner_id, created_at, campaign, disabled_at) VALUES
+      ('sarah', 1, 'a', NULL, NULL), ('sarah-spring', 1, 'a', 'Spring', NULL), ('sarah-old', 1, 'a', 'Autumn', 'b'),
+      ('dan-spring', 2, 'a', 'Spring', NULL)`)
+  })
+  const paid = (id: string, code: string, at: string, over: Record<string, string | number | null> = {}) =>
+    insertCommission(h.db, { id, partner_id: 1, code, customer_ref: id, paid_at: at, ...over })
+
+  it("is empty before any sale or click", async () => {
+    const r = await h.get("/feed/v1/campaigns")
+    expect(r.status).toBe(200)
+    expect(r.headers.get("Cache-Control")).toBe("no-store")
+    expect(r.body).toEqual({
+      generated_at: "2026-03-20T12:00:00.000Z",
+      month_start: "2026-03-01T00:00:00.000Z",
+      campaigns: [],
+    })
+  })
+
+  it("gives each campaign's lifetime and this month, with the plain link as the row with no campaign", async () => {
+    paid("pi_1", "sarah", "2026-02-10T00:00:00.000Z")
+    paid("pi_2", "sarah-spring", "2026-02-11T00:00:00.000Z")
+    paid("pi_3", "sarah-spring", "2026-03-02T00:00:00.000Z", { amount_cents: 1000, earned_cents: 1000 })
+    paid("pi_4", "sarah-old", "2026-03-03T00:00:00.000Z", { product: "cadence", currency: "eur" })
+    const r = await h.get("/feed/v1/campaigns")
+    expect(r.body.campaigns).toEqual([
+      {
+        campaign: null,
+        code: null,
+        archived: false,
+        product: "harbor",
+        name: "Harbor",
+        clicks: null,
+        totals: [
+          {
+            currency: "usd",
+            lifetime: { referrals: 1, paid_sales: 1, earned: 3000 },
+            month: { referrals: 0, paid_sales: 0, earned: 0 },
+          },
+        ],
+      },
+      {
+        campaign: "Autumn",
+        code: "sarah-old",
+        archived: true,
+        product: "cadence",
+        name: "Cadence Notes",
+        clicks: null,
+        totals: [
+          {
+            currency: "eur",
+            lifetime: { referrals: 1, paid_sales: 1, earned: 3000 },
+            month: { referrals: 1, paid_sales: 1, earned: 3000 },
+          },
+        ],
+      },
+      {
+        campaign: "Spring",
+        code: "sarah-spring",
+        archived: false,
+        product: "harbor",
+        name: "Harbor",
+        clicks: null,
+        totals: [
+          {
+            currency: "usd",
+            lifetime: { referrals: 2, paid_sales: 2, earned: 4000 },
+            month: { referrals: 1, paid_sales: 1, earned: 1000 },
+          },
+        ],
+      },
+    ])
+  })
+
+  it("gives clicks for a product that counts them, for all time and this month", async () => {
+    configure({
+      ...example,
+      products: { ...example.products, harbor: { ...example.products.harbor!, countClicks: true } },
+    })
+    h.db.raw.exec(`INSERT INTO clicks (day, code, product, n) VALUES
+      ('2026-02-28', 'sarah-spring', 'harbor', 5), ('2026-03-01', 'sarah-spring', 'harbor', 2), ('2026-02-01', 'sarah', 'harbor', 9)`)
+    paid("pi_1", "sarah-spring", "2026-02-11T00:00:00.000Z")
+    const r = await h.get("/feed/v1/campaigns")
+    expect(r.body.campaigns.map((c: any) => [c.code, c.totals.length, c.clicks])).toEqual([
+      [null, 0, { lifetime: 9, month: 0 }],
+      ["sarah-spring", 1, { lifetime: 7, month: 2 }],
+    ])
+  })
+
+  it("gives a product's clicks once, beside its sales in each currency", async () => {
+    configure({
+      ...example,
+      products: { ...example.products, harbor: { ...example.products.harbor!, countClicks: true } },
+    })
+    h.db.raw.exec(`INSERT INTO clicks (day, code, product, n) VALUES ('2026-03-05', 'sarah-spring', 'harbor', 4)`)
+    paid("pi_1", "sarah-spring", "2026-02-11T00:00:00.000Z", { currency: "eur" })
+    paid("pi_2", "sarah-spring", "2026-03-11T00:00:00.000Z")
+    const r = await h.get("/feed/v1/campaigns")
+    expect(r.body.campaigns.map((c: any) => [c.code, c.clicks])).toEqual([["sarah-spring", { lifetime: 4, month: 4 }]])
+    expect(r.body.campaigns[0].totals.map((t: any) => [t.currency, t.lifetime.paid_sales, t.month.paid_sales])).toEqual(
+      [
+        ["eur", 1, 0],
+        ["usd", 1, 1],
+      ],
+    )
+  })
+
+  it("keeps a campaign's months for two products apart", async () => {
+    paid("in_1", "sarah-spring", "2026-02-11T00:00:00.000Z", { product: "cadence" })
+    paid("pi_1", "sarah-spring", "2026-03-11T00:00:00.000Z")
+    paid("pi_2", "sarah-spring", "2026-03-12T00:00:00.000Z")
+    paid("in_2", "sarah-spring", "2026-03-11T00:00:00.000Z", { product: "cadence" })
+    const r = await h.get("/feed/v1/campaigns")
+    expect(r.body.campaigns.map((c: any) => [c.product, c.totals[0].month.paid_sales])).toEqual([
+      ["cadence", 1],
+      ["harbor", 2],
+    ])
+  })
+
+  it("gives no clicks for a product that has stopped counting them, not a month of 0", async () => {
+    h.db.raw.exec("INSERT INTO clicks (day, code, product, n) VALUES ('2026-01-01', 'sarah-spring', 'harbor', 100)")
+    paid("pi_1", "sarah-spring", "2026-02-11T00:00:00.000Z")
+    expect((await h.get("/feed/v1/campaigns")).body.campaigns.map((c: any) => c.clicks)).toEqual([null])
+  })
+
+  it("shows the partner's own campaigns only", async () => {
+    insertCommission(h.db, { id: "pi_9", partner_id: 2, code: "dan-spring" })
+    expect((await h.get("/feed/v1/campaigns")).body.campaigns).toEqual([])
+  })
+
+  it("names no customer and no Stripe id", async () => {
+    paid("pi_secret", "sarah-spring", "2026-03-02T00:00:00.000Z", { customer_ref: "cus_secret" })
+    const text = JSON.stringify((await h.get("/feed/v1/campaigns")).body)
+    expect(text).not.toContain("secret")
+  })
+})
+
 describe("the feed against its schema", () => {
   const schema = loadSchema("feed-v1")
   const fits = (def: string, value: unknown) =>
     problems((schema.$defs as Record<string, Record<string, unknown>>)[def]!, value)
 
   it("matches every v1 response field for field", async () => {
+    const example = program()
+    onTestFinished(() => void configure(example))
+    configure({
+      ...example,
+      products: { ...example.products, harbor: { ...example.products.harbor!, countClicks: true } },
+    })
     insertCommission(h.db, { id: "pi_1", partner_id: 1, state: "payable" })
     insertCommission(h.db, { id: "pi_2", partner_id: 1, state: "reversed", reversed_reason: "refund" })
     const summary = await h.get("/feed/v1/summary")
@@ -227,6 +374,18 @@ describe("the feed against its schema", () => {
     expect(fits("commissions", (await h.get(`/feed/v1/commissions?cursor=${page.body.next_cursor}`)).body)).toEqual([])
     expect(fits("error", (await h.get("/feed/v1/commissions?limit=0")).body)).toEqual([])
     expect(fits("error", (await h.get("/feed/v1/summary", { token: null })).body)).toEqual([])
+    h.db.raw.exec(
+      `INSERT INTO codes (code, partner_id, created_at, campaign) VALUES ('sarah-spring', 1, 'a', 'Spring')`,
+    )
+    h.db.raw.exec(`INSERT INTO clicks (day, code, product, n) VALUES ('2026-01-01', 'sarah-spring', 'harbor', 3)`)
+    insertCommission(h.db, { id: "pi_3", partner_id: 1, code: "sarah-spring" })
+    const campaigns = await h.get("/feed/v1/campaigns")
+    expect(campaigns.body.campaigns.map((c: any) => c.totals.length)).toEqual([1, 1])
+    expect(fits("campaigns", campaigns.body)).toEqual([])
+    // A commission's row is as v1 fixed it: the campaign isn't added to it.
+    const rows = await h.get("/feed/v1/commissions")
+    expect(fits("commissions", rows.body)).toEqual([])
+    for (const row of rows.body.data) expect(row).not.toHaveProperty("campaign")
     expect(fits("error", (await h.get("/feed/v1/nope")).body)).toEqual([])
     expect(fits("token_revoked", (await h.get("/feed/v1/token", { method: "DELETE" })).body)).toEqual([])
   })

@@ -1,15 +1,70 @@
-/** Reversed commissions, sales not recorded, and payouts by year. */
+/** Results by campaign, reversed commissions, sales not recorded, and payouts by year. */
 
+import { campaignStats } from "../campaigns"
+import { campaignTable, rangeForm } from "../campaign-view"
 import type { CommissionRow } from "../commissions"
 import { productName } from "../config"
 import { csv, toSpreadsheetNumber } from "../csv"
 import type { Env } from "../env"
 import { day, esc, money, table } from "../html"
 import { UNRECORDED_DAYS, type UnrecordedRow } from "../summary"
-import { now } from "../time"
+import { dateRange, now } from "../time"
 import { render } from "./layout"
 import { NOTES } from "./partners"
 import { commissionCells } from "./partners"
+
+const onePartner = (query: URLSearchParams) =>
+  /^\d+$/.test(query.get("partner") ?? "") ? Number(query.get("partner")) : undefined
+
+async function campaignReport(env: Env, query: URLSearchParams) {
+  const partnerId = onePartner(query)
+  const [stats, { results }] = await Promise.all([
+    campaignStats(env, { partnerId, ...dateRange(query) }),
+    env.DB!.prepare("SELECT id, name FROM partners").all<{ id: number; name: string }>(),
+  ])
+  return { partnerId, stats, partners: new Map(results.map((p) => [p.id, p.name])) }
+}
+
+export async function campaignsPage(env: Env, query: URLSearchParams): Promise<Response> {
+  const { partnerId, stats, partners } = await campaignReport(env, query)
+  const one = partnerId === undefined ? null : (partners.get(partnerId) ?? null)
+  const keep: Record<string, string> = partnerId === undefined ? {} : { partner: String(partnerId) }
+  const file = new URLSearchParams(keep)
+  for (const k of ["from", "to"]) if (query.get(k)) file.set(k, query.get(k)!)
+  return render(
+    "Campaigns",
+    `<h1>Campaigns${one ? ` <span class="muted">of ${esc(one)}</span>` : ""}</h1>
+<p class="muted">New customers, sales and commissions by partner and by the link the sale came by. A partner makes a campaign in the portal for each place they post their link;
+a sale by their plain link is under No campaign. Sales value is what customers paid before tax, before any refund. Earned is after refunds; one made after a payout counts on the day it was taken back.
+Clicks are shown for products with <code>countClicks</code>, and conversion is new customers for each click: approximate, since a visitor may click in one period and buy in the next. It is left out where a new customer typed a promotion code, who may not have clicked.</p>
+<p>${rangeForm("/admin/campaigns", query, keep)}${one ? ` <a href="/admin/campaigns">All partners</a>` : ""}</p>
+${campaignTable(stats, partners)}
+${stats.length ? `<p><a href="/admin/campaigns.csv${file.size ? `?${esc(file.toString())}` : ""}">Download as a file</a></p>` : ""}`,
+  )
+}
+
+export async function campaignsCsv(env: Env, query: URLSearchParams): Promise<Response> {
+  const { stats, partners } = await campaignReport(env, query)
+  return csv(
+    "campaigns.csv",
+    ["partner", "campaign", "code", "product", "currency", "clicks", "new_customers", "sales", "sales_value", "earned"],
+    // Clicks go on the first currency's row only, so the column adds up.
+    stats.flatMap((s) =>
+      (s.totals.length ? s.totals : [null]).map((t, i) => [
+        partners.get(s.partner_id) ?? String(s.partner_id),
+        s.campaign,
+        s.code,
+        s.product,
+        t && t.currency.toUpperCase(),
+        i > 0 ? null : s.clicks,
+        t?.referrals ?? 0,
+        t?.sales ?? 0,
+        t && toSpreadsheetNumber(t.revenue, t.currency),
+        t && toSpreadsheetNumber(t.earned, t.currency),
+      ]),
+    ),
+  )
+}
 
 export async function reversedPage(env: Env, flash: string): Promise<Response> {
   const { results } = await env

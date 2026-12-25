@@ -67,7 +67,7 @@ export async function overview(env: Env, flash: string): Promise<Response> {
   const [{ results: partners }, balances, untestedNote] = await Promise.all([
     db
       .prepare(
-        `SELECT p.*, (SELECT code FROM codes WHERE partner_id = p.id AND disabled_at IS NULL) AS code, ${REQUESTED_CLASH}
+        `SELECT p.*, (SELECT code FROM codes WHERE partner_id = p.id AND disabled_at IS NULL AND campaign IS NULL) AS code, ${REQUESTED_CLASH}
          FROM partners p ORDER BY p.status = 'pending' DESC, p.name COLLATE NOCASE`,
       )
       .all<Application & { code: string | null }>(),
@@ -147,7 +147,7 @@ export async function partnerPage(env: Env, flash: string, id: number): Promise<
     db
       .prepare("SELECT * FROM codes WHERE partner_id = ? ORDER BY created_at DESC")
       .bind(id)
-      .all<{ code: string; created_at: string; disabled_at: string | null }>(),
+      .all<{ code: string; created_at: string; disabled_at: string | null; campaign: string | null }>(),
     db
       .prepare("SELECT * FROM commissions WHERE partner_id = ? ORDER BY paid_at DESC, id LIMIT 500")
       .bind(id)
@@ -182,11 +182,21 @@ export async function partnerPage(env: Env, flash: string, id: number): Promise<
     .join("")
   const balances = balanceMap.get(id)
 
-  const codeRows = codes.map((c) => [
-    `<code>${esc(c.code.toUpperCase())}</code>`,
-    esc(day(c.created_at)),
-    c.disabled_at ? `retired ${esc(day(c.disabled_at))}` : "live",
-  ])
+  const codeRows = codes
+    .filter((c) => c.campaign === null)
+    .map((c) => [
+      `<code>${esc(c.code.toUpperCase())}</code>`,
+      esc(day(c.created_at)),
+      c.disabled_at ? `retired ${esc(day(c.disabled_at))}` : "live",
+    ])
+  const campaignRows = codes
+    .filter((c) => c.campaign !== null)
+    .map((c) => [
+      esc(c.campaign),
+      `<code>${esc(c.code.toUpperCase())}</code>`,
+      esc(day(c.created_at)),
+      c.disabled_at ? `archived ${esc(day(c.disabled_at))}` : "live",
+    ])
   const payoutRows = payouts.map((po) => [
     esc(day(po.paid_at)),
     money(po.amount_cents, po.currency),
@@ -250,6 +260,10 @@ ${
   <button class="secondary">Retire live code and use this</button></form></div>`
     : ""
 }
+<h2>Campaigns</h2>
+<p class="muted">Codes they made in the portal, each for one place they post their link. All of them credit this partner, archived or not,
+and stop with the partner if you disable them. Their results are under <a href="/admin/campaigns?partner=${p.id}">Campaigns</a>.</p>
+${table(["Name", "Code", "Created", "State"], campaignRows)}
 <h2>Commissions</h2>
 ${table(["Paid", "Product", "Plan", "Amount", "State", "Stripe id", "Customer"], commissions.map(commissionCells), [3])}
 <h2>Payouts</h2>

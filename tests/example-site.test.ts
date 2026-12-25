@@ -13,7 +13,7 @@ beforeEach(() => {
   const db = createD1()
   addPartner(db, "sarah")
   env = {
-    PARTNERS: { partner: (code) => lookupPartner({ DB: db }, code) },
+    PARTNERS: { partner: (code) => lookupPartner({ DB: db }, code), visit: vi.fn(async () => {}) },
     STRIPE_SECRET_KEY: "sk_1",
     PRICE_ID: "price_1",
   }
@@ -23,10 +23,16 @@ beforeEach(() => {
 })
 afterEach(() => vi.restoreAllMocks())
 
-const visit = (path: string, cookie = "") =>
-  site.fetch(new Request(ORIGIN + path, { headers: { Cookie: cookie } }), env)
+/** Waits for what the site left running after its response, as the runtime does. */
+async function fetchAll(req: Request) {
+  const pending: Promise<unknown>[] = []
+  const res = await site.fetch(req, env, { waitUntil: (p) => void pending.push(p) })
+  await Promise.all(pending)
+  return res
+}
+const visit = (path: string, cookie = "") => fetchAll(new Request(ORIGIN + path, { headers: { Cookie: cookie } }))
 const buy = (cookie = "") =>
-  site.fetch(new Request(`${ORIGIN}/checkout`, { method: "POST", headers: { Cookie: cookie } }), env)
+  fetchAll(new Request(`${ORIGIN}/checkout`, { method: "POST", headers: { Cookie: cookie } }))
 const sent = () => Object.fromEntries(stripe.mock.calls[0]![1]!.body as URLSearchParams)
 
 describe("the example product site", () => {
@@ -55,6 +61,16 @@ describe("the example product site", () => {
     expect((await visit("/")).headers.get("Set-Cookie")).toBeNull()
   })
 
+  it("reports an arrival by a partner's link once, and not a reload or a stranger's code", async () => {
+    const page = await visit("/?ref=SARAH")
+    expect(env.PARTNERS.visit).toHaveBeenCalledExactlyOnceWith("sarah", "notes")
+    await visit("/?ref=sarah", page.headers.get("Set-Cookie")!.split(";")[0])
+    await visit("/pricing", "ref=sarah")
+    await visit("/?ref=nobody")
+    await buy("ref=sarah")
+    expect(env.PARTNERS.visit).toHaveBeenCalledTimes(1)
+  })
+
   it("sells without a referral too", async () => {
     expect((await buy()).status).toBe(303)
     expect(JSON.stringify(sent())).not.toContain("referral")
@@ -62,7 +78,7 @@ describe("the example product site", () => {
 
   it("starts a checkout only for a POST to /checkout", async () => {
     expect((await visit("/checkout")).headers.get("Content-Type")).toBe("text/html; charset=utf-8")
-    expect((await site.fetch(new Request(`${ORIGIN}/contact`, { method: "POST" }), env)).status).toBe(200)
+    expect((await fetchAll(new Request(`${ORIGIN}/contact`, { method: "POST" }))).status).toBe(200)
     expect(stripe).not.toHaveBeenCalled()
   })
 

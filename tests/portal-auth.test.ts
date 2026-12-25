@@ -123,7 +123,7 @@ describe("routing", () => {
     const cookie = await h.signIn()
     const html = await (await h.call("/portal", { cookie })).text()
     expect(nav(html)).toBe(
-      '<nav><strong>Example Works Partners</strong><a href="/portal">Overview</a><a href="/portal/links">Your links</a>' +
+      '<nav><strong>Example Works Partners</strong><a href="/portal">Overview</a><a href="/portal/links">Your links</a><a href="/portal/campaigns">Campaigns</a>' +
         '<a href="/portal/referrals">Referrals</a><a href="/portal/payouts">Payouts</a><a href="/portal/account">Account</a></nav>',
     )
     expect(html).toContain("<title>Overview · Example Works Partners</title>")

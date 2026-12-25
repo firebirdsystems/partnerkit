@@ -31,6 +31,7 @@ describe("captureReferral", () => {
     expect(captureReferral(page("https://product.example/pricing?ref=SARAH&x=1"))).toEqual({
       code: "sarah",
       setCookies: ["ref=sarah; Path=/; Max-Age=5184000; HttpOnly; Secure; SameSite=Lax"],
+      clicked: true,
     })
   })
 
@@ -45,12 +46,16 @@ describe("captureReferral", () => {
       "https://product.example/?ref=no%20good",
       "https://product.example/?REF=dana1",
     ]) {
-      expect(captureReferral(page(url, "ref=sarah")), url).toEqual({ code: "sarah", setCookies: [] })
+      expect(captureReferral(page(url, "ref=sarah")), url).toEqual({ code: "sarah", setCookies: [], clicked: false })
     }
   })
 
   it("captures nothing from an invalid link code with no cookie", () => {
-    expect(captureReferral(page("https://product.example/?ref=abc"))).toEqual({ code: null, setCookies: [] })
+    expect(captureReferral(page("https://product.example/?ref=abc"))).toEqual({
+      code: null,
+      setCookies: [],
+      clicked: false,
+    })
   })
 
   it("uses the cookie name, parameter and days it is given", () => {
@@ -58,8 +63,62 @@ describe("captureReferral", () => {
     expect(captureReferral(page("https://product.example/?via=sarah&ref=other"), opts)).toEqual({
       code: "sarah",
       setCookies: ["cb_ref=sarah; Path=/; Max-Age=2592000; HttpOnly; Secure; SameSite=Lax"],
+      clicked: true,
     })
     expect(captureReferral(page("https://product.example/", "ref=other; cb_ref=sarah"), opts).code).toBe("sarah")
+  })
+
+  describe("whether to count a click", () => {
+    const visit = (url: string, init: RequestInit = {}) => captureReferral(new Request(url, init)).clicked
+    const LINK = "https://product.example/?ref=sarah-spring"
+
+    it("counts a visit by a link whose code the cookie doesn't hold", () => {
+      expect(visit(LINK)).toBe(true)
+      expect(visit(LINK, { headers: { Cookie: "ref=sarah" } })).toBe(true)
+      expect(visit(LINK, { headers: { Cookie: "other=sarah-spring" } })).toBe(true)
+    })
+
+    it("doesn't count a reload, when the cookie already holds the code", () => {
+      expect(visit(LINK, { headers: { Cookie: "ref=sarah-spring" } })).toBe(false)
+      expect(visit("https://product.example/?ref=SARAH-Spring", { headers: { Cookie: "ref=sarah-spring" } })).toBe(
+        false,
+      )
+    })
+
+    it("doesn't count a page with no link, or a link with no valid code", () => {
+      expect(visit("https://product.example/", { headers: { Cookie: "ref=sarah" } })).toBe(false)
+      expect(visit("https://product.example/?ref=abc")).toBe(false)
+    })
+
+    it("doesn't count a browser fetching the page ahead of a visit", () => {
+      const early: Record<string, string>[] = [
+        { "Sec-Purpose": "prefetch" },
+        { "Sec-Purpose": "prefetch;prerender" },
+        { "Sec-Purpose": "Prerender" },
+        { Purpose: "prefetch" },
+      ]
+      for (const headers of early) {
+        const fetched = captureReferral(new Request(LINK, { headers }))
+        expect(fetched.clicked, JSON.stringify(headers)).toBe(false)
+        // The cookie is still set, so a sale is credited. The visit that follows, if any, isn't counted.
+        expect(fetched.setCookies).toHaveLength(1)
+      }
+      expect(visit(LINK, { headers: { Purpose: "preview", "Sec-Purpose": "" } })).toBe(true)
+    })
+
+    it("counts only a GET", () => {
+      expect(visit(LINK, { method: "POST" })).toBe(false)
+      expect(visit(LINK, { method: "HEAD" })).toBe(false)
+    })
+
+    it("goes by the cookie and parameter it is given", () => {
+      const opts = { cookie: "cb_ref", param: "via" }
+      const at = (cookie: string) =>
+        captureReferral(new Request("https://product.example/?via=sarah", { headers: { Cookie: cookie } }), opts)
+          .clicked
+      expect(at("ref=sarah")).toBe(true)
+      expect(at("cb_ref=sarah")).toBe(false)
+    })
   })
 
   it("sets the cookie for a whole domain when given one", () => {
@@ -132,10 +191,12 @@ describe("captureKnownReferral", () => {
     expect(await captureKnownReferral(page("https://p.example/?ref=producthunt", "ref=sarah"), partners)).toEqual({
       code: "sarah",
       setCookies: [],
+      clicked: false,
     })
     expect(await captureKnownReferral(page("https://p.example/?ref=producthunt"), partners)).toEqual({
       code: null,
       setCookies: [],
+      clicked: false,
     })
   })
 
@@ -145,10 +206,12 @@ describe("captureKnownReferral", () => {
     expect(await captureKnownReferral(page("https://p.example/", "ref=sarah"), ask)).toEqual({
       code: "sarah",
       setCookies: [],
+      clicked: false,
     })
     expect(await captureKnownReferral(page("https://p.example/?ref=no%20good"), ask)).toEqual({
       code: null,
       setCookies: [],
+      clicked: false,
     })
     expect(asked).toEqual([])
   })
@@ -174,11 +237,24 @@ describe("captureKnownReferral", () => {
     ).toEqual(captureReferral(req))
   })
 
+  it("counts a click for a partner's code, and for a code it couldn't look up, but not for a stranger's", async () => {
+    const link = () => page("https://p.example/?ref=dana1", "ref=sarah")
+    expect((await captureKnownReferral(link(), partners)).clicked).toBe(true)
+    expect((await captureKnownReferral(page("https://p.example/?ref=dana1", "ref=dana1"), partners)).clicked).toBe(
+      false,
+    )
+    expect((await captureKnownReferral(page("https://p.example/?ref=producthunt"), partners)).clicked).toBe(false)
+    const down = await captureKnownReferral(link(), () => {
+      throw new Error("down")
+    })
+    expect(down.clicked).toBe(true)
+  })
+
   it("uses the cookie name and parameter it is given", async () => {
     const opts = { cookie: "cb_ref", param: "via" }
     expect(
       await captureKnownReferral(page("https://p.example/?via=nobody1", "cb_ref=sarah; ref=dana1"), partners, opts),
-    ).toEqual({ code: "sarah", setCookies: [] })
+    ).toEqual({ code: "sarah", setCookies: [], clicked: false })
   })
 })
 

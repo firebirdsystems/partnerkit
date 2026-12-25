@@ -10,6 +10,20 @@ the template's `npm run deploy` applies it before the new code goes up.
 
 ## Unreleased
 
+- **Campaigns.** Partners can make a link for each place they post, such as
+  `?ref=sarah-spring`, and see the new customers, sales and earnings it brings.
+  The admin has the same for every partner, with a CSV. See
+  [Campaigns](docs/campaigns.md).
+- **Click counts.** `countClicks: true` on a product adds clicks and conversion
+  to those pages. Off by default. Your product's site has to report each visit.
+  See [Counting clicks](docs/campaigns.md#counting-clicks).
+- The feed has `GET /feed/v1/campaigns`. A connected site can read it if it asks
+  for `scope: "campaigns"` and the partner approves. Existing grants still read
+  totals only.
+- The portal's referrals CSV has a `campaign` column at the end.
+- **Database:** adds `0007_campaigns.sql`. `npm run deploy` applies it. If you
+  deploy another way, apply it first: without it the portal's Your links and
+  Campaigns pages, the admin's partner list and connected sites fail.
 - The template's README now covers setup only. The reference sections are in
   `docs/`, which ships with the package.
 

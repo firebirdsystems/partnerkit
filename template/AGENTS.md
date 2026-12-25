@@ -55,6 +55,7 @@ Find where the checkout is made before changing anything, then choose:
 | A one-time checkout already sets `client_reference_id`  | `codeIn: "metadata"` on that product, in the config    |
 | Two products of one kind of sale share a Stripe account | "Two products on one Stripe account" in `products.md`  |
 | The config sets `cookieDays`                            | pass the same number as `days` to the capture function |
+| A product has `countClicks`                             | "Counting clicks" in `campaigns.md`                    |
 
 Keep the checkout parameters the site already sends. Tell the person that this
 sets a cookie, and that whether to ask visitors first is their decision.

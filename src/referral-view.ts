@@ -87,7 +87,7 @@ export function referralView(r: ReferralDetail): string {
     ],
   ]
   return `<h1>Commission <span class="muted">of ${esc(day(r.paid_at))}</span></h1>
-<p>${esc(productName(r.product))} · ${esc(r.plan)}</p>
+<p>${esc(productName(r.product))} · ${esc(r.plan)}${r.campaign === null ? "" : ` · by your campaign ${esc(r.campaign)}`}</p>
 ${table(["", ""], rows, [1])}
 ${r.invoice ? `<p class="muted">The commission is worked out and rounded once, on the whole invoice, then divided between its payments by how much each one paid. The shares add up to it exactly, so one share can differ slightly from your rate applied to that payment alone. Each payment has its own row under Referrals.</p>` : ""}
 <p>${outcome(r)}</p>

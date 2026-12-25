@@ -97,12 +97,17 @@ ${commonTerms([])
 <h2 id="feed">For developers: the partner feed</h2>
 <p>If you track several programs, pull your numbers instead of checking the portal. Create a token on the portal's Account page, then:</p>
 <pre><code>curl -H "Authorization: Bearer $TOKEN" ${esc(origin)}/feed/v1/summary
+curl -H "Authorization: Bearer $TOKEN" ${esc(origin)}/feed/v1/campaigns
 curl -H "Authorization: Bearer $TOKEN" "${esc(origin)}/feed/v1/commissions?limit=100"</code></pre>
 <p>Amounts are in cents, with a <code>currency</code>. Fields are fixed for <code>v1</code>; a change would be <code>/feed/v2/</code>.</p>
 <ul>
 <li><code>summary</code>: <code>generated_at</code>, <code>month_start</code>, and <code>products[]</code>, each with <code>product</code>, <code>name</code>,
 <code>terms</code> (<code>rate_bps</code>, <code>months</code>, <code>hold_days</code>), <code>currency</code>, <code>lifetime</code> and <code>month</code>
 (<code>referrals</code>, <code>paid_sales</code>, <code>earned</code>, <code>paid_out</code>), <code>held</code>, <code>payable</code>.</li>
+<li><code>campaigns</code>: <code>generated_at</code>, <code>month_start</code>, and <code>campaigns[]</code>, one for each of your campaigns and product:
+<code>campaign</code> (its name) and <code>code</code>, both <code>null</code> for your plain link, <code>archived</code>, <code>product</code>, <code>name</code>,
+<code>clicks</code> (<code>lifetime</code>, <code>month</code>), and <code>totals[]</code>, each with <code>currency</code>, <code>lifetime</code> and
+<code>month</code> (<code>referrals</code>, <code>paid_sales</code>, <code>earned</code>). <code>clicks</code> is <code>null</code> where clicks aren't counted.</li>
 <li><code>commissions</code>: <code>data[]</code>, newest first, each with <code>id</code>, <code>product</code>, <code>plan</code>, <code>paid_at</code>,
 <code>payable_at</code>, <code>amount_cents</code>, <code>currency</code>, <code>state</code> (<code>held</code>, <code>payable</code>, <code>paid</code>,
 <code>reversed</code>), <code>reversed_reason</code>, <code>payout_id</code>, <code>updated_at</code>; plus <code>generated_at</code>, <code>next_since</code> and

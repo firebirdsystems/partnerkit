@@ -10,6 +10,7 @@ import type { Product, ProductConfig } from "./config"
 import type { D1PreparedStatement } from "./d1"
 import type { Env } from "./env"
 import { DAY_MS, now } from "./time"
+import { randomLetters } from "./tokens"
 
 /** Long enough for a site that puts a signup between the link and the checkout. */
 export const TEST_DAYS = 7
@@ -111,15 +112,7 @@ export interface WorkedOut {
 
 export const isOpen = (run: TestRun, at = now()) => run.closed_at === null && run.expires_at > at
 
-const newCode = () => {
-  const letters = "abcdefghjkmnpqrstuvwxyz23456789"
-  // 31 letters: 248 is the largest multiple under 256, so none comes up more than another.
-  let code = ""
-  while (code.length < 10)
-    for (const byte of crypto.getRandomValues(new Uint8Array(16)))
-      if (byte < 248 && code.length < 10) code += letters[byte % letters.length]
-  return `test-${code}`
-}
+const newCode = () => `test-${randomLetters(10)}`
 
 /** Starts a test of a product, ending the one before. */
 export async function startTest(env: Env, product: Product): Promise<string> {

@@ -42,6 +42,11 @@ export interface ProductConfig {
    * read (one_time).
    */
   promotionCodes?: boolean
+  /**
+   * Shows partners how many visitors their links bring, and how many became customers. Your product's
+   * site has to report each visit (see docs/campaigns.md). Default: false.
+   */
+  countClicks?: boolean
   /** What one one_time sale is called, in lower case, like "license". Default: "purchase". */
   item?: string
   /** A sentence added to this product's terms in the portal. */
@@ -229,6 +234,8 @@ export function checkProgram(config: ProgramConfig): ProgramConfig {
       fail(`${at}.codeIn can only be "metadata", and only on a one_time product`)
     if (p.promotionCodes !== undefined && typeof p.promotionCodes !== "boolean")
       fail(`${at}.promotionCodes must be true or false`)
+    if (p.countClicks !== undefined && typeof p.countClicks !== "boolean")
+      fail(`${at}.countClicks must be true or false`)
     if (p.item !== undefined && (typeof p.item !== "string" || !p.item.trim()))
       fail(`${at}.item must be a word or two, or omitted`)
     if (p.termsNote !== undefined && (typeof p.termsNote !== "string" || !p.termsNote.trim()))

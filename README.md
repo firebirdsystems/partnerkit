@@ -16,8 +16,9 @@ stays in your own database.
   products, several Stripe accounts. A partner can be credited by a Stripe
   promotion code as well as by a link.
 - **A partner portal.** Sign-in by emailed link, referral links with wording
-  to copy and your logos to download, each commission as it comes in (with
-  no customer details), CSV export, and tokens for a JSON feed.
+  to copy and your logos to download, a link for each campaign with its own
+  results, each commission as it comes in (with no customer details), CSV
+  export, and tokens for a JSON feed.
 - **An admin** behind Cloudflare Access: applications, partners, per-partner
   rates, payouts recorded against what is payable, and what each partner was
   paid in a year. Partners get an email when you record a payout, and you get
