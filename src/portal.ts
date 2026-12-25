@@ -16,10 +16,10 @@ import { PARTNER_FIELDS_HELP, PAYPAL_CHANGE_HOLD_MS, foldEmail, partnerFields, v
 import { type Route, route } from "./routes"
 import { DAY_MS, MINUTE_MS, dateRange, now } from "./time"
 import { TOKEN_PATTERN, newToken, sha256Hex } from "./tokens"
-import { back, banner, day, errorPage, esc, money, page, percent, redirect, stateLabel, stateText, table } from "./html"
+import { back, banner, day, errorPage, esc, money, page, redirect, stateLabel, stateText, table } from "./html"
 import { csv, toSpreadsheetNumber } from "./csv"
 import { referralView } from "./referral-view"
-import { commonTerms, termsText } from "./terms"
+import { commonTerms, payLabel, termsText } from "./terms"
 import {
   liveCode,
   monthStart,
@@ -367,7 +367,7 @@ async function overview(env: Env, partner: SessionPartner, flash: string): Promi
     ({
       terms: t,
       rows,
-    }) => `<div class="card"><h2>${esc(productName(t.product))} <span class="muted">· ${percent(t.rate_bps)}</span></h2>
+    }) => `<div class="card"><h2>${esc(productName(t.product))} <span class="muted">· ${esc(payLabel(t))}</span></h2>
 ${rows
   .map(
     (s) =>

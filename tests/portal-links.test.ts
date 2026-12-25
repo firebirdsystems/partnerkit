@@ -170,7 +170,7 @@ describe("terms", () => {
   })
 
   it("words a product missing from the config by the partner's stored terms", () => {
-    const gone = { product: "gone", rate_bps: 1500, hold_days: 30 }
+    const gone = { product: "gone", rate_bps: 1500, amounts: null, payments: null, hold_days: 30 }
     expect(termsText({ ...gone, months: 12 })).toContain(
       "on every subscription payment in the 12 months from that customer's first commissioned payment. A customer who cancels and comes back does not start a new 12 months. Each commission",
     )

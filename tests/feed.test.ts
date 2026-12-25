@@ -4,6 +4,7 @@ import { base64url } from "../src/tokens"
 import { feedHarness, type FeedHarness } from "./helpers/feed-harness"
 import { insertCommission } from "./helpers/fixtures"
 import { loadSchema, problems } from "./helpers/schema"
+import { reconfigure, setTerms } from "./helpers/terms"
 
 let h: FeedHarness
 
@@ -423,5 +424,76 @@ describe("the feed against its schema", () => {
       const { payable: _, ...short } = row
       expect(fits("summary", { ...body, products: [short] })).toEqual(["$.products[0]: lacks payable"])
     })
+  })
+})
+
+describe("terms", () => {
+  const FIXED = { amounts: { usd: 1500, eur: 1400 }, payments: 1 as const, holdDays: 60 }
+  const schema = (loadSchema("feed-v1").$defs as Record<string, Record<string, unknown>>).terms!
+
+  it("gives each product on offer with the partner's terms, as the description would", async () => {
+    const r = await h.get("/feed/v1/terms")
+    expect(r.status).toBe(200)
+    expect(r.headers.get("Cache-Control")).toBe("no-store")
+    expect(r.body).toEqual({
+      generated_at: expect.stringMatching(/^\d{4}-\d\d-\d\dT/),
+      products: [
+        {
+          product: "cadence",
+          name: "Cadence Notes",
+          sale: "subscription",
+          terms: { rate_bps: 2000, months: 12, hold_days: 60 },
+        },
+        { product: "harbor", name: "Harbor", sale: "one_time", terms: { rate_bps: 3000, months: null, hold_days: 60 } },
+      ],
+    })
+    expect(problems(schema, r.body)).toEqual([])
+  })
+
+  it("gives fixed amounts and first payment only in full, with the partner's own amount", async () => {
+    setTerms("cadence", FIXED)
+    h.db.raw
+      .exec(`INSERT INTO partner_amounts VALUES (1, 'cadence', 'eur', 2000, 'x'), (2, 'cadence', 'usd', 9900, 'x');
+      INSERT INTO partner_rates VALUES (1, 'harbor', 4000, 'x'), (1, 'cadence', 5000, 'x')`)
+    const r = await h.get("/feed/v1/terms")
+    expect(r.body.products.map((p: any) => p.terms)).toEqual([
+      { amounts: { usd: 1500, eur: 2000 }, payments: 1, hold_days: 60 },
+      { rate_bps: 4000, months: null, hold_days: 60 },
+    ])
+    expect(problems(schema, r.body)).toEqual([])
+  })
+
+  it("leaves out an unlisted product", async () => {
+    reconfigure((now) => ({
+      ...now,
+      products: { ...now.products, harbor: { ...now.products.harbor!, unlisted: true } },
+    }))
+    expect((await h.get("/feed/v1/terms")).body.products.map((p: any) => p.product)).toEqual(["cadence"])
+  })
+
+  it("needs the partner's token", async () => {
+    expect((await h.get("/feed/v1/terms", { token: null })).status).toBe(401)
+    expect((await h.get("/feed/v1/terms", { token: "b".repeat(43) })).status).toBe(401)
+  })
+
+  it("leaves the summary's terms with the fields they had", async () => {
+    setTerms("cadence", FIXED)
+    const summary = await h.get("/feed/v1/summary")
+    expect(summary.body.products.map((p: any) => [p.product, p.currency, p.terms])).toEqual([
+      ["cadence", "usd", { rate_bps: 0, months: 1, hold_days: 60 }],
+      ["harbor", "usd", { rate_bps: 3000, months: null, hold_days: 60 }],
+    ])
+    expect(
+      problems((loadSchema("feed-v1").$defs as Record<string, Record<string, unknown>>).summary!, summary.body),
+    ).toEqual([])
+  })
+
+  it("shows a product with no sales in the first currency it pays an amount in", async () => {
+    setTerms("cadence", { amounts: { eur: 1400, usd: 1500 }, months: 12, holdDays: 60 })
+    const { products } = (await h.get("/feed/v1/summary")).body
+    expect(products.map((p: any) => [p.product, p.currency, p.terms.months])).toEqual([
+      ["cadence", "eur", 12],
+      ["harbor", "usd", null],
+    ])
   })
 })

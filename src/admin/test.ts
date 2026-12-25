@@ -7,6 +7,7 @@
 import { offeredProducts, productConfig, productName, secretName, type Product, type ProductConfig } from "../config"
 import type { Env } from "../env"
 import { isUniqueViolation } from "../d1"
+import { BETWEEN_PERIODS_REASON } from "../commissions"
 import { back, day, esc, money, percent, table } from "../html"
 import { referralLink } from "../partner-data"
 import { referralView } from "../referral-view"
@@ -317,11 +318,14 @@ function commissionStep(sale: TestSale | null): Step {
         note: `The sale couldn't be handled: ${sale.seen.reason}. Stripe sends it again by itself, or you can resend it.`,
       }
     case "worked": {
-      const { earned_cents, basis_cents, rate_bps, currency } = sale.seen.worked
+      const { earned_cents, basis_cents, rate_bps, fixed_cents, currency } = sale.seen.worked
       return {
         name,
         state: "ok",
-        note: `${money(earned_cents, currency)}: ${percent(rate_bps)} of ${money(basis_cents, currency)}, before tax.`,
+        note:
+          fixed_cents == null
+            ? `${money(earned_cents, currency)}: ${percent(rate_bps)} of ${money(basis_cents, currency)}, before tax.`
+            : `${money(earned_cents, currency)}: the fixed amount for a payment in ${currency.toUpperCase()}, whatever was paid.`,
       }
     }
     case "free":
@@ -329,6 +333,12 @@ function commissionStep(sale: TestSale | null): Step {
         name,
         state: "unseen",
         note: "Not tested: nothing was paid. A paid purchase, refunded afterwards, tests this as well.",
+      }
+    case "between":
+      return {
+        name,
+        state: "unseen",
+        note: `Not tested: ${BETWEEN_PERIODS_REASON}. A real one would earn nothing either.`,
       }
     case "promotion":
       return {
@@ -357,8 +367,10 @@ const asPartnerSees = (product: Product, w: WorkedOut) =>
     updated_at: w.paid_at,
     ...w.first,
     rate_bps: w.rate_bps,
+    fixed_cents: w.fixed_cents ?? null,
     invoice: w.payments > 1 ? { payments: w.payments, basis_cents: w.basis_cents, earned_cents: w.earned_cents } : null,
     window_months: w.window_months,
+    window_payments: w.window_payments ?? null,
     campaign: null,
     payout_at: null,
     adjustments: [],

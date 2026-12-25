@@ -481,7 +481,7 @@ describe("checkProgram", () => {
     [
       "missing months",
       club({ months: undefined }),
-      "products.club.terms.months must be null or a whole number, 1 or more",
+      "products.club.terms must have months or payments, and not both. months: null pays with no limit",
     ],
     [
       "a negative hold",

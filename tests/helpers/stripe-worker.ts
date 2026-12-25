@@ -54,6 +54,7 @@ export function cbInvoice(id: string, paidAt: number, over: Record<string, unkno
     amount_paid: 1080,
     total_excluding_tax: 1000,
     currency: "usd",
+    billing_reason: "subscription_cycle",
     customer: "cus_1",
     customer_email: "family@example.com",
     status_transitions: { paid_at: paidAt },

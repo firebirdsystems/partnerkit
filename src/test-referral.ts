@@ -75,6 +75,8 @@ export type SaleSeen =
   | { state: "failed"; reason: string }
   /** Taken, but nothing was paid. */
   | { state: "free" }
+  /** Taken, but passesOver (commissions.ts) says it earns nothing. */
+  | { state: "between" }
   /** A partner's promotion code took priority over the link, so the test says nothing about the link. */
   | { state: "promotion"; promotionCode: string }
   /** Taken, and the commission worked out. */
@@ -102,7 +104,10 @@ export interface WorkedOut {
   payable_at: string
   currency: string
   rate_bps: number
+  /** Absent in a test from before 0.6.0, as `window_payments` is. */
+  fixed_cents?: number | null
   window_months: number | null
+  window_payments?: number | null
   basis_cents: number
   earned_cents: number
   /** How many payments settled the sale, and the first one's share of it. */
@@ -168,7 +173,7 @@ export interface TestSale {
 }
 
 /** Whether a sale says nothing for or against a commission. */
-const inconclusive = ({ state }: SaleSeen) => state === "free" || state === "promotion"
+const inconclusive = ({ state }: SaleSeen) => state === "free" || state === "promotion" || state === "between"
 
 /**
  * The newest sale, so a change that breaks things shows. An inconclusive one doesn't hide one that

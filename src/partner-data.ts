@@ -47,31 +47,58 @@ export const liveSession = (hash: string, partnerId: string, at: string) =>
   `EXISTS (SELECT 1 FROM sessions ls JOIN partners lp ON lp.id = ls.partner_id
      WHERE ls.token_hash = ${hash} AND ls.partner_id = ${partnerId} AND ls.expires_at > ${at} AND lp.status = 'active')`
 
+/** A product's terms as a partner has them. */
 export interface Terms {
   product: Product
+  /** 0 when the product pays `amounts`. */
   rate_bps: number
+  /** By currency. Null: the product pays the rate. */
+  amounts: Record<string, number> | null
+  /** Null: no limit, or it goes by `payments`. */
   months: number | null
+  /** Null: it goes by `months`. */
+  payments: number | null
   hold_days: number
 }
 
-async function ownRates(env: Env, partnerId: number): Promise<Map<Product, number>> {
-  const { results } = await env
-    .DB!.prepare("SELECT product, rate_bps FROM partner_rates WHERE partner_id = ?")
-    .bind(partnerId)
-    .all<{ product: Product; rate_bps: number }>()
-  return new Map(results.map((r) => [r.product, r.rate_bps]))
+/** What an admin set for one partner, in place of the products' rates and amounts. */
+interface Own {
+  rates: Map<Product, number>
+  /** Keyed "<product> <currency>". */
+  amounts: Map<string, number>
+}
+const NO_OWN: Own = { rates: new Map(), amounts: new Map() }
+
+async function ownTerms(env: Env, partnerId: number): Promise<Own> {
+  const db = env.DB!
+  const [rates, amounts] = await db.batch<{ product: Product; rate_bps: number; currency: string; cents: number }>([
+    db.prepare("SELECT product, rate_bps FROM partner_rates WHERE partner_id = ?").bind(partnerId),
+    db.prepare("SELECT product, currency, cents FROM partner_amounts WHERE partner_id = ?").bind(partnerId),
+  ])
+  return {
+    rates: new Map(rates.results.map((r) => [r.product, r.rate_bps])),
+    amounts: new Map(amounts.results.map((a) => [`${a.product} ${a.currency}`, a.cents])),
+  }
 }
 
-const termsOf = (id: Product, p: ProductConfig, own: Map<Product, number>): Terms => ({
+/** Must agree with payOn in commissions.ts. */
+const termsOf = (id: Product, { terms: t }: ProductConfig, own: Own): Terms => ({
   product: id,
-  rate_bps: own.get(id) ?? p.terms.rateBps,
-  months: p.terms.months,
-  hold_days: p.terms.holdDays,
+  rate_bps: t.amounts ? 0 : (own.rates.get(id) ?? t.rateBps!),
+  amounts: t.amounts
+    ? Object.fromEntries(Object.entries(t.amounts).map(([c, cents]) => [c, own.amounts.get(`${id} ${c}`) ?? cents]))
+    : null,
+  months: t.months ?? null,
+  payments: t.payments ?? null,
+  hold_days: t.holdDays,
 })
 
-/** The terms on each offered product, at the partner's own rate if they have one. */
+/** A product's terms as the program offers them, before any partner's own. */
+export const productTerms = (id: Product, p: ProductConfig): Terms => termsOf(id, p, NO_OWN)
+
+/** The terms on each offered product, with the partner's own rate or amounts if they have them. */
 export async function termsFor(env: Env, partnerId: number): Promise<Terms[]> {
-  const own = await ownRates(env, partnerId)
+  const own = await ownTerms(env, partnerId)
   return offeredProducts().map(([id, p]) => termsOf(id, p, own))
 }
 
@@ -183,15 +210,15 @@ const emptyTotals = (): Totals => ({ referrals: 0, paid_sales: 0, earned: 0, pai
 
 /**
  * Each product's terms with its totals, one row per currency. An offered product with no sales gets
- * a row of zeros in usd. Unlisted and removed products appear only if the partner has sales of
- * them.
+ * a row of zeros, in usd or in the first currency of its amounts. Unlisted and removed products
+ * appear only if the partner has sales of them.
  */
 export async function productSummaries(
   env: Env,
   partnerId: number,
   monthStart: string,
 ): Promise<{ terms: Terms; rows: ProductSummary[] }[]> {
-  const [own, summary] = await Promise.all([ownRates(env, partnerId), summaryFor(env, partnerId, monthStart)])
+  const [own, summary] = await Promise.all([ownTerms(env, partnerId), summaryFor(env, partnerId, monthStart)])
   const products = program().products
   const listed = Object.entries(products).flatMap(([id, p]) => {
     const rows = summary.filter((s) => s.product === id)
@@ -204,7 +231,7 @@ export async function productSummaries(
           : [
               {
                 product: id,
-                currency: "usd",
+                currency: p.terms.amounts ? Object.keys(p.terms.amounts)[0]! : "usd",
                 lifetime: emptyTotals(),
                 month: emptyTotals(),
                 held: 0,
@@ -220,7 +247,7 @@ export async function productSummaries(
   return [
     ...listed,
     ...gone.map((id) => ({
-      terms: { product: id, rate_bps: 0, months: null, hold_days: 0 },
+      terms: { product: id, rate_bps: 0, amounts: null, months: null, payments: null, hold_days: 0 },
       rows: summary.filter((s) => s.product === id),
     })),
   ]
@@ -333,17 +360,21 @@ export async function payoutsFor(
 export interface ReferralDetail extends Referral {
   /** What the customer paid towards the sale, after any discount and before tax. */
   basis_cents: number
-  /** The partner's rate when the sale was recorded. */
+  /** The partner's rate when the sale was recorded. 0 with a fixed amount. */
   rate_bps: number
-  /** The commission as first recorded: the rate's share of the basis, or see `invoice`. */
+  /** For the whole sale. Null: it earned the rate. */
+  fixed_cents: number | null
+  /** The commission as first recorded: the rate's share of the basis or the fixed amount, or see `invoice`. */
   earned_cents: number
   /**
    * The whole invoice, when this sale is one of several payments for it. The rate is applied and
    * rounded once, on the whole.
    */
   invoice: { payments: number; basis_cents: number; earned_cents: number } | null
-  /** The window, in months, the sale was recorded under. Null: no limit. */
+  /** The window, in months, the sale was recorded under. Null: no limit, or see `window_payments`. */
   window_months: number | null
+  /** The same, as a number of the customer's payments. Null: it went by months. */
+  window_payments: number | null
   /** The campaign's name. Null: the partner's plain link. */
   campaign: string | null
   /** When its payout was sent, if it is in one. */
@@ -363,7 +394,8 @@ export async function referralDetail(env: Env, partnerId: number, id: string): P
   >([
     db
       .prepare(
-        `SELECT ${REFERRAL_COLUMNS}, basis_cents, rate_bps, earned_cents, window_months, ${CAMPAIGN_OF} AS campaign,
+        `SELECT ${REFERRAL_COLUMNS}, basis_cents, rate_bps, fixed_cents, earned_cents, window_months, window_payments,
+           ${CAMPAIGN_OF} AS campaign,
            (SELECT po.paid_at FROM payouts po WHERE po.id = commissions.payout_id) AS payout_at
          FROM commissions WHERE partner_id = ?1 AND id = ${sale}`,
       )

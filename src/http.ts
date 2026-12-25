@@ -43,17 +43,20 @@ export async function readCapped(from: Request | Response, max: number): Promise
   }
 }
 
+/** Reads a field, trimmed. `has` tells a blank field from a missing one. */
+export type Form = ((k: string) => string) & { has: (k: string) => boolean }
+
 /**
  * The trimmed fields of a form POST, or the response that refuses it. Checks the Origin, because a
  * form on another site would carry the visitor's cookies. 32 KiB fits the longest application:
  * 2,000 characters at up to 9 bytes each once encoded.
  */
-export async function readForm(req: Request, origins: string[]): Promise<((k: string) => string) | Response> {
+export async function readForm(req: Request, origins: string[]): Promise<Form | Response> {
   if (!origins.includes(req.headers.get("Origin") ?? "")) return new Response("Forbidden", { status: 403 })
   const text = await readCapped(req, 32 * 1024)
   if (text === null) return new Response("Payload too large", { status: 413 })
   const form = new URLSearchParams(text)
-  return (k) => (form.get(k) ?? "").trim()
+  return Object.assign((k: string) => (form.get(k) ?? "").trim(), { has: (k: string) => form.has(k) })
 }
 
 /** Runs work after the response (ctx.waitUntil) and logs any failure under label. */

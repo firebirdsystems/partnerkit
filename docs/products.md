@@ -35,9 +35,9 @@ else changes: a sale that names a partner's code still earns, so links
 already in circulation and subscriptions already running pay as promised,
 and refunds still count. At least one product must stay listed.
 
-To stop paying on it as well, set its `rateBps` to 0, and in admin clear the
-own rate of any partner who has one. A partner's own rate replaces the
-product's, even when the product's is 0.
+To stop paying on it as well, set its `rateBps` to 0 (or each of its
+`amounts`), and in admin clear the own rate or amount of any partner who has
+one. A partner's own replaces the product's, even when the product's is 0.
 
 A product removed from the config records no more sales. Keep its
 `STRIPE_WEBHOOK_SECRET_<ID>` set for as long as its past sales can be

@@ -12,11 +12,16 @@ still read the new shapes.
     stripe login                   # once, choosing the sandbox
     python3 scripts/capture-stripe-fixtures.py
     python3 scripts/capture-stripe-fixtures.py --free    # only the two sales for nothing, below
+    python3 scripts/capture-stripe-fixtures.py --changes # only the invoices between renewals, below
 
 With --free it saves the events of a subscription that starts with a free
 trial and of a one-time checkout with 100% off: what a test referral that
 costs nothing rests on. The checkout has to be finished by hand, on a page it
 prints the address of.
+
+With --changes it saves the invoices a subscription gets between renewals (an
+added seat, a one-off item, a change of plan) and the first paid invoice of a
+free trial ended early.
 
 Fixtures contain only Stripe test data (family@example.com, test cards). URLs
 that carry tokens (hosted invoices, receipts) are blanked.
@@ -95,12 +100,57 @@ def capture_free() -> None:
     save("checkout.session.completed.free", wait_for_event("checkout.session.completed", session["id"], timeout=600))
 
 
+def capture_changes() -> None:
+    customer = stripe("customers", "create", "-d", "email=family@example.com", "-d", "description=partners fixture capture",
+                      "-d", "payment_method=pm_card_visa", "-d", "invoice_settings[default_payment_method]=pm_card_visa")
+    monthly = stripe("prices", "create", "-d", "unit_amount=1000", "-d", "currency=usd", "-d", "recurring[interval]=month",
+                     "-d", "product_data[name]=Cadence Family")
+    yearly = stripe("prices", "create", "-d", "unit_amount=10000", "-d", "currency=usd", "-d", "recurring[interval]=year",
+                    "-d", f"product={monthly['product']}")
+    sub = stripe("subscriptions", "create", "-d", f"customer={customer['id']}", "-d", f"items[0][price]={monthly['id']}",
+                 "-d", "metadata[referral_code]=SARAH")
+    item = sub["items"]["data"][0]["id"]
+    try:
+        wait_for_event("invoice.paid", sub["latest_invoice"])
+
+        print("A seat added part-way through the period, invoiced at once")
+        seat = stripe("subscriptions", "update", sub["id"], "-d", f"items[0][id]={item}", "-d", "items[0][quantity]=2",
+                      "-d", "proration_behavior=always_invoice")
+        save("invoice.paid.seat", wait_for_event("invoice.paid", seat["latest_invoice"]))
+
+        print("A one-off item invoiced on the subscription")
+        stripe("invoiceitems", "create", "-d", f"customer={customer['id']}", "-d", f"subscription={sub['id']}",
+               "-d", "amount=500", "-d", "currency=usd", "-d", "description=Setup help")
+        one_off = stripe("invoices", "create", "-d", f"customer={customer['id']}", "-d", f"subscription={sub['id']}")
+        stripe("invoices", "pay", one_off["id"])
+        save("invoice.paid.item", wait_for_event("invoice.paid", one_off["id"]))
+
+        print("A change to the yearly plan, which starts a new period")
+        restart = stripe("subscriptions", "update", sub["id"], "-d", f"items[0][id]={item}", "-d", f"items[0][price]={yearly['id']}",
+                         "-d", "proration_behavior=always_invoice")
+        save("invoice.paid.restart", wait_for_event("invoice.paid", restart["latest_invoice"]))
+    finally:
+        subprocess.run(["stripe", "subscriptions", "cancel", sub["id"], "--confirm"], capture_output=True, text=True)
+
+    print("A free trial ended early, by the customer starting their plan")
+    trial = stripe("subscriptions", "create", "-d", f"customer={customer['id']}", "-d", f"items[0][price]={monthly['id']}",
+                   "-d", "trial_period_days=30", "-d", "metadata[referral_code]=SARAH")
+    try:
+        wait_for_event("invoice.paid", trial["latest_invoice"])
+        started = stripe("subscriptions", "update", trial["id"], "-d", "trial_end=now")
+        save("invoice.paid.trial_ended", wait_for_event("invoice.paid", started["latest_invoice"]))
+    finally:
+        subprocess.run(["stripe", "subscriptions", "cancel", trial["id"], "--confirm"], capture_output=True, text=True)
+
+
 def main() -> None:
     account = stripe("events", "list", "--limit", "1")
     if account["data"] and account["data"][0]["livemode"]:
         sys.exit("The Stripe CLI is in live mode; sign in to a sandbox or test mode.")
     if "--free" in sys.argv[1:]:
         return capture_free()
+    if "--changes" in sys.argv[1:]:
+        return capture_changes()
 
     print("Cadence: a subscription carrying a referral code")
     customer = stripe("customers", "create", "-d", "email=family@example.com", "-d", "description=partners fixture capture",

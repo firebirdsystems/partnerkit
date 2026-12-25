@@ -1,6 +1,7 @@
 /** The program page's content, and applications sent from it. Where the page is served is in program-page-routing.test.ts. */
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
 import { configure, program } from "../src/config"
+import { reconfigure } from "./helpers/terms"
 import { ACME, FORM, ORIGIN, programPageHarness, type ProgramPageHarness } from "./helpers/program-page-harness"
 
 const EXAMPLE = program()
@@ -29,6 +30,22 @@ describe("the program page", () => {
     expect(html).toContain(
       "<p>Recommend Widget &#60;1&#62; and Club to your audience and earn a share of every sale you send.</p>",
     )
+  })
+
+  it("doesn't promise a share of every sale when a product pays another way", async () => {
+    for (const terms of [
+      { amounts: { usd: 1500 }, months: 12, holdDays: 60 },
+      { rateBps: 2000, payments: 1 as const, holdDays: 60 },
+    ]) {
+      configure(ACME)
+      reconfigure((now) => {
+        const [id, product] = Object.entries(now.products).find(([, p]) => p.sale === "subscription")!
+        return { ...now, products: { ...now.products, [id]: { ...product, terms } } }
+      })
+      const html = await (await h.call("/program")).text()
+      expect(html).toContain("to your audience and earn a commission on the customers you send.</p>")
+      expect(html).not.toContain("a share of every sale")
+    }
   })
 
   it("describes each product on the config's terms", async () => {

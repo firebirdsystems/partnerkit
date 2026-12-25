@@ -3,7 +3,7 @@
  * the daily sweep, and payouts.
  */
 
-import { productConfig, productIds, program, type ProductConfig } from "./config"
+import { productConfig, productIds, program, type TermsConfig } from "./config"
 import { isUniqueViolation, type D1Database, type D1PreparedStatement, type D1Result } from "./d1"
 import type { Env, Product } from "./env"
 import { currencyDigits } from "./money"
@@ -25,14 +25,19 @@ export interface CommissionRow {
   /** What the payment put towards this sale, tax included. Null on adjustment rows. */
   charged_cents: number | null
   basis_cents: number
+  /** 0 on a sale that earned a fixed amount. */
   rate_bps: number
+  /** For the whole sale, repeated on each of its rows. Null: it earned a rate. */
+  fixed_cents: number | null
   currency: string
   earned_cents: number
   amount_cents: number
   paid_at: string
   window_at: string
-  /** The product's window when the sale was recorded. Null: no limit. */
+  /** The product's window when the sale was recorded. Null: no limit, or it went by payments. */
   window_months: number | null
+  /** The product's `payments` when the sale was recorded. Null: it went by months. */
+  window_payments: number | null
   payable_at: string
   state: "held" | "payable" | "paid" | "reversed"
   /**
@@ -48,8 +53,10 @@ export interface CommissionRow {
 interface CodeOwner {
   code: string
   partner_id: number
-  /** Set by an admin; overrides the product's rate. */
+  /** Set by an admin; see payOn. */
   own_rate_bps: number | null
+  /** The same, in the sale's currency. */
+  own_cents: number | null
   status: "pending" | "active" | "disabled"
   email: string
   paypal_email: string | null
@@ -134,6 +141,8 @@ export interface Sale {
   customerEmail: string | null
   /** The promotion code that credited the partner, as typed. Absent when a link did. */
   promotionCode?: string | null
+  /** The invoice starts no billing period: it is for an added seat, a change of plan or the like. */
+  betweenPeriods?: boolean
 }
 
 /**
@@ -262,10 +271,54 @@ export async function clearUnrecorded(env: Env, sale: string, product?: Product)
 }
 
 export type SaleOutcome =
-  "recorded" | "self_referral" | "duplicate" | "unknown_code" | "inactive_partner" | "outside_window" | "no_program"
+  | "recorded"
+  | "self_referral"
+  | "duplicate"
+  | "unknown_code"
+  | "inactive_partner"
+  | "outside_window"
+  | "no_program"
+  | "no_amount"
+  | "between_periods"
+
+export interface Pay {
+  rateBps: number
+  /** For the whole sale, in place of the rate. */
+  fixedCents: number | null
+}
+
+/**
+ * What a sale in `currency` pays, or null if the product has no amount for that currency. A
+ * partner's own rate or amount counts only while the product pays that way.
+ */
+export function payOn(
+  terms: TermsConfig,
+  currency: string,
+  own: { rateBps?: number | null; cents?: number | null } = {},
+): Pay | null {
+  if (terms.amounts === undefined) return { rateBps: own.rateBps ?? terms.rateBps!, fixedCents: null }
+  if (!Object.hasOwn(terms.amounts, currency)) return null
+  return { rateBps: 0, fixedCents: own.cents ?? terms.amounts[currency]! }
+}
+
+export const BETWEEN_PERIODS_REASON =
+  "it starts no billing period: it is for a change or an extra between renewals, which these terms do not count as a payment"
+
+/**
+ * Whether an invoice between renewals earns nothing. An added seat for a few cents would otherwise
+ * earn a whole fixed amount, or use up the customer's one payment.
+ */
+export const passesOver = (sale: Sale, terms: TermsConfig): boolean =>
+  sale.betweenPeriods === true && (terms.amounts !== undefined || terms.payments !== undefined)
+
+export const noAmountReason = (currency: string) =>
+  `it was paid in ${currency.toUpperCase()}, and the product's amounts in the config have none for that currency`
 
 /** The rows of one sale: its id, then "<id>:pay:<n>" for further payments. (";" sorts right after ":".) */
 const SALE_ROWS_SQL = "(id = ?1 OR (id > ?1 || ':pay:' AND id < ?1 || ':pay;')) AND parent_id IS NULL"
+
+/** "in_1" for both "in_1" and "in_1:pay:2". */
+const SALE_OF_ROW = "CASE WHEN instr(id, ':pay:') > 0 THEN substr(id, 1, instr(id, ':pay:') - 1) ELSE id END"
 
 /** Splits a whole number of cents in proportion to weights. The parts add up to it exactly. */
 function split(cents: number, weights: number[]): number[] {
@@ -283,8 +336,7 @@ function split(cents: number, weights: number[]): number[] {
 }
 
 /** What a sale earns, before anyone is credited: one part for each payment that settled it. */
-export interface Worth {
-  rateBps: number
+export interface Worth extends Pay {
   payableAt: string
   parts: { payment: Payment; basisCents: number; earnedCents: number }[]
 }
@@ -293,7 +345,7 @@ export interface Worth {
  * Works out a sale's commission without storing it. Test referrals use this too, so they show what
  * a real sale would earn.
  */
-export async function worthOf(sale: Sale, terms: ProductConfig["terms"], ownRateBps: number | null): Promise<Worth> {
+export async function worthOf(sale: Sale, terms: TermsConfig, pay: Pay): Promise<Worth> {
   const payments = (await sale.findPayments?.()) ?? [
     { paymentIntent: sale.paymentIntent, chargeId: sale.chargeId, amount: sale.chargedCents },
   ]
@@ -301,12 +353,11 @@ export async function worthOf(sale: Sale, terms: ProductConfig["terms"], ownRate
   const order = (p: Payment) => p.paymentIntent ?? p.chargeId ?? ""
   payments.sort((a, b) => (order(a) < order(b) ? -1 : order(a) > order(b) ? 1 : 0))
 
-  const rateBps = ownRateBps ?? terms.rateBps
   const weights = payments.map((p) => p.amount)
   const bases = split(sale.basisCents, weights)
-  const earnings = split(commissionOn(sale.basisCents, rateBps), weights)
+  const earnings = split(pay.fixedCents ?? commissionOn(sale.basisCents, pay.rateBps), weights)
   return {
-    rateBps,
+    ...pay,
     payableAt: new Date(new Date(sale.paidAt).getTime() + terms.holdDays * DAY_MS).toISOString(),
     parts: payments.map((payment, i) => ({ payment, basisCents: bases[i], earnedCents: earnings[i] })),
   }
@@ -330,12 +381,13 @@ async function saveSale(env: Env, sale: Sale): Promise<SaleOutcome> {
   const [owner, { results: existing }, first] = await Promise.all([
     db
       .prepare(
-        `SELECT c.code, c.partner_id, p.status, p.email, p.paypal_email, r.rate_bps AS own_rate_bps
+        `SELECT c.code, c.partner_id, p.status, p.email, p.paypal_email, r.rate_bps AS own_rate_bps, a.cents AS own_cents
          FROM codes c JOIN partners p ON p.id = c.partner_id
            LEFT JOIN partner_rates r ON r.partner_id = c.partner_id AND r.product = ?2
+           LEFT JOIN partner_amounts a ON a.partner_id = c.partner_id AND a.product = ?2 AND a.currency = ?3
          WHERE c.code = ?1`,
       )
-      .bind(sale.code, sale.product)
+      .bind(sale.code, sale.product, sale.currency)
       .first<CodeOwner>(),
     db
       .prepare(`SELECT charge_id, payment_intent FROM commissions WHERE ${SALE_ROWS_SQL}`)
@@ -344,10 +396,14 @@ async function saveSale(env: Env, sale: Sale): Promise<SaleOutcome> {
     sale.customerRef
       ? db
           .prepare(
-            "SELECT MIN(window_at) AS first FROM commissions WHERE product = ? AND customer_ref = ? AND parent_id IS NULL",
+            // Must order sales as closeWindow does.
+            `SELECT MIN(window_at) AS first,
+               COUNT(DISTINCT CASE WHEN window_at < ?3 OR (window_at = ?3 AND (paid_at < ?5 OR (paid_at = ?5 AND ${SALE_OF_ROW} < ?4)))
+                 THEN ${SALE_OF_ROW} END) AS earlier
+             FROM commissions WHERE product = ?1 AND customer_ref = ?2 AND parent_id IS NULL`,
           )
-          .bind(sale.product, sale.customerRef)
-          .first<{ first: string | null }>()
+          .bind(sale.product, sale.customerRef, sale.windowAt, sale.id, sale.paidAt)
+          .first<{ first: string | null; earlier: number }>()
       : null,
   ])
 
@@ -387,11 +443,28 @@ async function saveSale(env: Env, sale: Sale): Promise<SaleOutcome> {
     return "inactive_partner"
   }
   if (!terms) return "no_program"
-  if (terms.months !== null && first?.first && !insideWindow(first.first, sale.windowAt, terms.months)) {
+  if (terms.months != null && first?.first && !insideWindow(first.first, sale.windowAt, terms.months)) {
     return "outside_window"
   }
+  if (terms.payments !== undefined && first && first.earlier >= terms.payments) return "outside_window"
+  // Before the currency check, which would tell the owner to add an amount.
+  if (passesOver(sale, terms)) return "between_periods"
+  const pay = payOn(terms, sale.currency, { rateBps: owner.own_rate_bps, cents: owner.own_cents })
+  if (!pay) {
+    console.warn(
+      `[partners] ${sale.product} sale ${sale.id} is in ${sale.currency}, which has no fixed amount; ignored`,
+    )
+    await noteUnrecorded(
+      env,
+      sale.product,
+      sale.id,
+      `${noAmountReason(sale.currency)}. To record it, add one and deploy, then resend the event from Stripe`,
+      sale.code,
+    )
+    return "no_amount"
+  }
 
-  const { rateBps, payableAt, parts } = await worthOf(sale, terms, owner.own_rate_bps)
+  const { rateBps, fixedCents, payableAt, parts } = await worthOf(sale, terms, pay)
 
   const email = sale.customerEmail ? foldEmail(sale.customerEmail) : null
   const selfReferral =
@@ -407,8 +480,9 @@ async function saveSale(env: Env, sale: Sale): Promise<SaleOutcome> {
         .prepare(
           `INSERT INTO commissions (id, product, partner_id, code, plan, customer_ref, charge_id, payment_intent,
              charged_cents, basis_cents, rate_bps, currency, earned_cents, amount_cents, paid_at, window_at,
-             window_months, payable_at, state, reversed_reason, created_at, updated_at, promotion_code)
-           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+             window_months, payable_at, state, reversed_reason, created_at, updated_at, promotion_code,
+             fixed_cents, window_payments)
+           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
            ON CONFLICT (id) DO NOTHING`,
         )
         .bind(
@@ -428,13 +502,15 @@ async function saveSale(env: Env, sale: Sale): Promise<SaleOutcome> {
           earnedCents,
           sale.paidAt,
           sale.windowAt,
-          terms.months,
+          terms.months ?? null,
           payableAt,
           state,
           reason,
           stamp,
           stamp,
           sale.promotionCode ?? null,
+          fixedCents,
+          terms.payments ?? null,
         ),
     ),
     ...parts.flatMap(({ payment }) => reconcileStatements(db, payment.chargeId, payment.paymentIntent)),
@@ -446,9 +522,9 @@ async function saveSale(env: Env, sale: Sale): Promise<SaleOutcome> {
 }
 
 /**
- * Reverses the customer's sales that fall outside the window. Invoices can arrive out of order, so
- * the 13th may be recorded before the 1st shows where the window starts. A sale already paid out
- * gets an adjustment row instead.
+ * Reverses the customer's sales that fall outside the window, by months or by payments. Invoices
+ * can arrive out of order, so the 13th may be recorded before the 1st shows where the window
+ * starts. A sale already paid out gets an adjustment row instead.
  *
  * Runs after the sale is stored, so two recorded at once can't miss each other.
  */
@@ -456,18 +532,29 @@ async function closeWindow(db: D1Database, sale: Sale): Promise<void> {
   if (!sale.customerRef || productConfig(sale.product)?.sale !== "subscription") return
   const { results: sales } = await db
     .prepare(
-      `SELECT id, window_at, window_months, reversed_reason FROM commissions
-       WHERE product = ? AND customer_ref = ? AND parent_id IS NULL ORDER BY window_at`,
+      // Reversed sales are included: a refunded first payment is still the first. paid_at breaks
+      // ties, since a renewal that opens with last period's usage shares that period's window_at.
+      `SELECT id, ${SALE_OF_ROW} AS sale, window_at, window_months, window_payments, reversed_reason FROM commissions
+       WHERE product = ? AND customer_ref = ? AND parent_id IS NULL ORDER BY window_at, paid_at, sale`,
     )
     .bind(sale.product, sale.customerRef)
-    .all<{ id: string; window_at: string; window_months: number | null; reversed_reason: string | null }>()
+    .all<{
+      id: string
+      sale: string
+      window_at: string
+      window_months: number | null
+      window_payments: number | null
+      reversed_reason: string | null
+    }>()
   const start = sales[0]?.window_at
+  // An invoice settled by several payments counts once.
+  const order = [...new Set(sales.map((s) => s.sale))]
   // Each sale keeps the window it was recorded under. Sales already handled are skipped.
   const outside = sales.filter(
     (s) =>
-      s.window_months !== null &&
       !OWN_REASONS.includes(s.reversed_reason ?? "") &&
-      !insideWindow(start!, s.window_at, s.window_months),
+      ((s.window_months !== null && !insideWindow(start!, s.window_at, s.window_months)) ||
+        (s.window_payments !== null && order.indexOf(s.sale) >= s.window_payments)),
   )
   if (outside.length === 0) return
   const ids = JSON.stringify(outside.map((s) => s.id))

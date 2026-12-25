@@ -1,7 +1,7 @@
 import { readFileSync } from "node:fs"
 import path from "node:path"
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
-import { configure, program } from "../src/config"
+import { configure, program, type TermsConfig } from "../src/config"
 import type { Env } from "../src/env"
 import worker from "../src/service"
 import { DAILY_RUN_DAYS, WEBHOOK_DAYS } from "../src/program-info"
@@ -433,5 +433,59 @@ describe("heartbeats", () => {
     }
     await expect(worker.scheduled({}, { DB: broken as Env["DB"] }, { waitUntil() {} })).rejects.toThrow("db down")
     expect(beats()).toEqual([])
+  })
+})
+
+describe("the description of a program with terms spec 1 can't say", () => {
+  const describes = async (product: "cadence" | "harbor", terms: TermsConfig) => {
+    configure({ ...EXAMPLE, products: { ...EXAMPLE.products, [product]: { ...EXAMPLE.products[product]!, terms } } })
+    const d = await body(DESCRIPTION)
+    expect(problems(loadSchema("partner-program"), d)).toEqual([])
+    return { spec: d.spec, terms: d.products.map((p: any) => p.terms) }
+  }
+
+  it("is spec 2 with a fixed amount, and leaves the other product's terms as they were", async () => {
+    expect(await describes("cadence", { amounts: { usd: 500, eur: 450 }, months: 12, holdDays: 60 })).toEqual({
+      spec: 2,
+      terms: [
+        { amounts: { usd: 500, eur: 450 }, months: 12, hold_days: 60 },
+        { rate_bps: 3000, months: null, hold_days: 60 },
+      ],
+    })
+  })
+
+  it("is spec 2 with first payment only", async () => {
+    expect(await describes("cadence", { rateBps: 2000, payments: 1, holdDays: 60 })).toMatchObject({
+      spec: 2,
+      terms: [{ rate_bps: 2000, payments: 1, hold_days: 60 }, {}],
+    })
+  })
+
+  it("is spec 2 with a fixed amount on a one-time product", async () => {
+    expect(await describes("harbor", { amounts: { usd: 4000 }, months: null, holdDays: 60 })).toMatchObject({
+      spec: 2,
+      terms: [
+        { rate_bps: 2000, months: 12, hold_days: 60 },
+        { amounts: { usd: 4000 }, months: null, hold_days: 60 },
+      ],
+    })
+  })
+
+  it("stays spec 1 while only an unlisted product has such terms", async () => {
+    configure({
+      ...EXAMPLE,
+      products: {
+        ...EXAMPLE.products,
+        cadence: { ...EXAMPLE.products.cadence!, unlisted: true, terms: { rateBps: 2000, payments: 1, holdDays: 60 } },
+      },
+    })
+    const d = await body(DESCRIPTION)
+    expect(d.spec).toBe(1)
+    expect(d.products.map((p: any) => p.product)).toEqual(["harbor"])
+  })
+
+  it("leaves the status at spec 1", async () => {
+    await describes("cadence", { rateBps: 2000, payments: 1, holdDays: 60 })
+    expect((await body(STATUS)).spec).toBe(1)
   })
 })

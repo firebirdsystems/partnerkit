@@ -3,6 +3,7 @@ import { planLabel } from "../src/stripe/invoices"
 import { allRows } from "./helpers/ledger"
 import { DAY, iso, T0 } from "./helpers/stripe-clock"
 import { cbInvoice, commission, db, env, evt, send, useWebhookHandler } from "./helpers/stripe-handler"
+import { setTerms } from "./helpers/terms"
 
 useWebhookHandler()
 
@@ -354,5 +355,91 @@ describe("Cadence invoices", () => {
       expect(await paid(cbInvoice("in_1", { payment_intent: null }))).toBe("recorded")
       expect(commission("in_1")).toMatchObject({ payment_intent: null, charge_id: null })
     })
+  })
+})
+
+describe("Cadence invoices, on terms beyond a rate for some months", () => {
+  const deliver = async (e: object) => (await send("cadence", e)).body.outcome
+  const events = () => allRows(db, "events").length
+
+  it("earns a fixed amount on what Stripe sends", async () => {
+    setTerms("cadence", { amounts: { usd: 1500 }, months: 12, holdDays: 60 })
+    expect(await deliver(evt("invoice.paid", cbInvoice("in_1")))).toBe("recorded")
+    expect(commission("in_1")).toMatchObject({ basis_cents: 1000, rate_bps: 0, fixed_cents: 1500, amount_cents: 1500 })
+  })
+
+  it("leaves a sale in a currency with no amount to be sent again once there is one", async () => {
+    setTerms("cadence", { amounts: { usd: 1500 }, months: 12, holdDays: 60 })
+    const eur = evt("invoice.paid", cbInvoice("in_1", { currency: "eur" }))
+    expect(await deliver(eur)).toBe("no_amount")
+    expect(events()).toBe(0)
+    expect(allRows(db, "unrecorded").map((r) => [r.product, r.sale, r.code])).toEqual([["cadence", "in_1", "sarah"]])
+    setTerms("cadence", { amounts: { usd: 1500, eur: 1400 }, months: 12, holdDays: 60 })
+    expect(await deliver(eur)).toBe("recorded")
+    expect(commission("in_1")).toMatchObject({ currency: "eur", amount_cents: 1400 })
+    expect(allRows(db, "unrecorded")).toEqual([])
+  })
+
+  it("pays a fixed amount for a billing period, and not for a change within one", async () => {
+    setTerms("cadence", { amounts: { usd: 500 }, months: 12, holdDays: 60 })
+    const invoice = (id: string, reason: string | undefined, paid = 60) =>
+      evt(
+        "invoice.paid",
+        cbInvoice(id, { amount_paid: paid, total: paid, total_excluding_tax: paid, billing_reason: reason }),
+      )
+    expect(await deliver(invoice("in_1", "subscription_create", 1000))).toBe("recorded")
+    expect(await deliver(invoice("in_2", "subscription_cycle"))).toBe("recorded")
+    const seat = invoice("in_seat", "subscription_update")
+    for (const reason of [
+      "subscription_update",
+      "automatic_pending_invoice_item_invoice",
+      "manual",
+      "subscription_threshold",
+      "subscription",
+      undefined,
+    ])
+      expect(await deliver(invoice("in_seat", reason)), reason).toBe("between_periods")
+    const eur = evt("invoice.paid", cbInvoice("in_eur", { currency: "eur", billing_reason: "subscription_update" }))
+    expect(await deliver(eur)).toBe("between_periods")
+    // A subscription line that isn't a proration starts a period.
+    const sub = (proration: boolean) => ({
+      amount: 60,
+      period: { start: T0 },
+      parent: { type: "subscription_item_details", subscription_item_details: { proration } },
+    })
+    const lines = (id: string, reason: string, data: object[]) =>
+      evt("invoice.paid", cbInvoice(id, { billing_reason: reason, lines: { data } }))
+    expect(await deliver(lines("in_seat", "subscription_update", [sub(true)]))).toBe("between_periods")
+    const old = { amount: 60, period: { start: T0 }, type: "subscription", proration: true }
+    expect(await deliver(lines("in_seat", "subscription_update", [old]))).toBe("between_periods")
+    const free = { ...sub(false), amount: 0 }
+    expect(await deliver(lines("in_seat", "subscription_update", [free, sub(true)]))).toBe("between_periods")
+    expect(await deliver(lines("in_seat", "subscription_threshold", [sub(false)]))).toBe("between_periods")
+    expect(await deliver(lines("in_3", "subscription_update", [sub(true), sub(false)]))).toBe("recorded")
+    db.raw.exec("DELETE FROM commissions WHERE id = 'in_3'")
+    expect(events()).toBe(3)
+    expect(allRows(db, "unrecorded")).toEqual([])
+    expect(allRows(db).map((r) => [r.id, r.amount_cents])).toEqual([
+      ["in_1", 500],
+      ["in_2", 500],
+    ])
+    setTerms("cadence", { rateBps: 2000, months: 12, holdDays: 60 })
+    expect(await deliver(seat)).toBe("recorded")
+    expect(commission("in_seat")).toMatchObject({ basis_cents: 60, amount_cents: 12 })
+  })
+
+  it("pays the first payment only, and not a free trial's invoice before it", async () => {
+    setTerms("cadence", { amounts: { usd: 1500 }, payments: 1, holdDays: 60 })
+    const period = (start: number) => ({ lines: { data: [{ amount: 1080, period: { start } }] } })
+    const trial = cbInvoice("in_0", { amount_paid: 0, total: 0, total_excluding_tax: 0, ...period(T0) })
+    expect(await deliver(evt("invoice.paid", trial))).toBe("ignored")
+    expect(await deliver(evt("invoice.paid", cbInvoice("in_1", period(T0 + 14 * DAY)), T0 + 14 * DAY))).toBe("recorded")
+    const renewal = evt("invoice.paid", cbInvoice("in_2", period(T0 + 44 * DAY)), T0 + 44 * DAY)
+    expect(await deliver(renewal)).toBe("outside_window")
+    // Not marked as handled: it is recorded if it is sent again after the terms change.
+    expect(events()).toBe(1)
+    expect(allRows(db).map((r) => [r.id, r.amount_cents, r.window_payments])).toEqual([["in_1", 1500, 1]])
+    setTerms("cadence", { amounts: { usd: 1500 }, months: 12, holdDays: 60 })
+    expect(await deliver(renewal)).toBe("recorded")
   })
 })

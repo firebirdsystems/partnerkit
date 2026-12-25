@@ -2,6 +2,7 @@
  * The partner feed, for scripts and aggregators. See spec/README.md.
  *
  *   GET /feed/v1/summary       Per product: terms, lifetime and this month, balances
+ *   GET /feed/v1/terms         Per product on offer: the partner's terms in full
  *   GET /feed/v1/campaigns     Per campaign and product: clicks, and by currency, lifetime and this month
  *   GET /feed/v1/commissions   Referral rows, newest first. ?limit= (1–500, default 100),
  *                              ?cursor= (the previous page's next_cursor), ?since= (the
@@ -15,13 +16,14 @@
  */
 
 import { type CampaignTotals, campaignStats } from "./campaigns"
-import { productName } from "./config"
+import { productConfig, productName } from "./config"
 import type { Env, ExecutionContext } from "./env"
 import { underRateLimit, runAfterResponse, clientIp, json } from "./http"
 import { type Scope, isSigned, siteRequest } from "./signed"
 import { MINUTE_MS, now } from "./time"
 import { TOKEN_PATTERN, base64url, base64urlBytes, sha256Hex } from "./tokens"
-import { monthStart, productSummaries, referralsFor, type Referral } from "./partner-data"
+import { monthStart, productSummaries, referralsFor, termsFor, type Referral } from "./partner-data"
+import { exactTerms, summaryTerms } from "./terms"
 
 /** How far next_since reaches back from generated_at: longer than any write takes to commit. */
 const SINCE_MARGIN_MS = 5 * MINUTE_MS
@@ -74,6 +76,7 @@ export async function handleFeed(req: Request, env: Env, ctx: ExecutionContext):
   }
 
   if (url.pathname === "/feed/v1/summary") return json(await summary(env, partner.partner_id), 200, headers)
+  if (url.pathname === "/feed/v1/terms") return json(await terms(env, partner.partner_id), 200, headers)
   if (url.pathname === "/feed/v1/campaigns") return json(await campaigns(env, partner.partner_id), 200, headers)
   if (url.pathname === "/feed/v1/commissions") {
     const result = await commissions(env, partner.partner_id, url)
@@ -138,7 +141,7 @@ async function summary(env: Env, partnerId: number) {
       rows.map((s) => ({
         product: t.product,
         name: productName(t.product),
-        terms: { rate_bps: t.rate_bps, months: t.months, hold_days: t.hold_days },
+        terms: summaryTerms(t),
         currency: s.currency,
         lifetime: s.lifetime,
         month: s.month,
@@ -146,6 +149,18 @@ async function summary(env: Env, partnerId: number) {
         payable: s.payable,
       })),
     ),
+  }
+}
+
+async function terms(env: Env, partnerId: number) {
+  return {
+    generated_at: now(),
+    products: (await termsFor(env, partnerId)).map((t) => ({
+      product: t.product,
+      name: productName(t.product),
+      sale: productConfig(t.product)!.sale,
+      terms: exactTerms(t),
+    })),
   }
 }
 

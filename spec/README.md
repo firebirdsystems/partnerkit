@@ -5,11 +5,11 @@ partner runs, or a registry that lists programs. Three documents, each with a
 JSON Schema beside this file, and one way for a site to be let in by a
 partner ("Connect", below).
 
-| Document            | Address                                                                                               | Who may read it   | Schema                               |
-| ------------------- | ----------------------------------------------------------------------------------------------------- | ----------------- | ------------------------------------ |
-| Program description | `GET /.well-known/partner-program.json`                                                               | anyone            | `partner-program.schema.json`        |
-| Program status      | `GET /.well-known/partner-program-status.json`                                                        | anyone            | `partner-program-status.schema.json` |
-| Partner feed, v1    | `GET /feed/v1/summary`, `GET /feed/v1/campaigns`, `GET /feed/v1/commissions`, `DELETE /feed/v1/token` | a partner's token | `feed-v1.schema.json`                |
+| Document            | Address                                                                                                                     | Who may read it   | Schema                               |
+| ------------------- | --------------------------------------------------------------------------------------------------------------------------- | ----------------- | ------------------------------------ |
+| Program description | `GET /.well-known/partner-program.json`                                                                                     | anyone            | `partner-program.schema.json`        |
+| Program status      | `GET /.well-known/partner-program-status.json`                                                                              | anyone            | `partner-program-status.schema.json` |
+| Partner feed, v1    | `GET /feed/v1/summary`, `GET /feed/v1/terms`, `GET /feed/v1/campaigns`, `GET /feed/v1/commissions`, `DELETE /feed/v1/token` | a partner's token | `feed-v1.schema.json`                |
 
 A site a partner has connected reads the summary too, and the campaigns if
 the partner agreed to that.
@@ -19,13 +19,20 @@ version is in the description and the status, under `software.version`.
 
 ## Versions
 
-- **Description and status** carry `spec`, now `1`. Within a spec version a
-  field may be added, so read what you know and ignore the rest. A field
-  changed or taken away makes a new spec version.
+- **Description and status** carry `spec`. Within a spec version a field may
+  be added, so read what you know and ignore the rest. A field changed or
+  taken away makes a new spec version.
+- **The status** is at `1`.
+- **The description** is at `1` or `2`. Spec 2 differs only in a product's
+  `terms`, which can then be a fixed amount, or pay on a customer's first
+  payment only. A program sends `2` only when one of its products has such
+  terms, so software that reads spec 1 goes on reading every other program.
+  Software that reads spec 2 reads both: a spec 1 `terms` is a valid spec 2
+  one.
 - **The feed** is versioned in its path. The fields of a `v1` response are
   fixed: none changed, taken away or added. A change is `/feed/v2/`. An
-  endpoint may be added under `/feed/v1/`; `DELETE /feed/v1/token` and
-  `GET /feed/v1/campaigns` were.
+  endpoint may be added under `/feed/v1/`; `DELETE /feed/v1/token`,
+  `GET /feed/v1/campaigns` and `GET /feed/v1/terms` were.
 
 ## Program description
 
@@ -39,11 +46,20 @@ Everything here is already public on the program's own page.
 - `status_url`: the status document
 - `cookie_days`: how long a visitor who came through a partner's link stays credited
 - `products[]`: what partners are offered, each with `product` (its id), `name`, `url`,
-  `sale` (`subscription` or `one_time`) and `terms`:
+  `sale` (`subscription` or `one_time`) and `terms`, which say how much with one of the first two and how
+  long with one of the next two:
   - `rate_bps`: the partner's share of the pre-tax payment, in basis points
+  - `amounts` (spec 2): a fixed amount for each payment that earns, whatever the customer paid, by the
+    currency they pay in: `{ "usd": 1500, "eur": 1400 }`, in the currency's smallest unit. A payment in a
+    currency not listed earns nothing.
   - `months`: how long a customer's payments earn, from their first commissioned payment; `null` for no
     limit, and for a one-time sale
+  - `payments` (spec 2): how many of a customer's payments earn, counted from their first commissioned
+    payment. `1` is the first payment only.
   - `hold_days`: days before a commission can be paid out
+
+  In spec 1, `terms` always has `rate_bps` and `months`.
+
 - `totals`: what the program has paid out. Only in a program that chooses to show it. Payouts are added a
   whole month or more at a time, each currency on its own, once they went to at least 5 partners, so a change
   in the totals never comes from fewer. A month counts from a day after it ends (UTC):
@@ -96,7 +112,12 @@ Account page, as many as ten at once, each with a name, and revokes them
 there. Amounts are in the currency's smallest unit (cents).
 
 - `GET /feed/v1/summary`: per product and currency, the partner's terms,
-  lifetime and this-month totals, and what is held and payable now.
+  lifetime and this-month totals, and what is held and payable now. Its
+  `terms` has the fields it had before there were fixed amounts: a fixed
+  amount shows as `rate_bps: 0`, and first payment only as `months: 1`.
+- `GET /feed/v1/terms`: for each product on offer, `product`, `name`, `sale`
+  and the partner's `terms` in full, as the program description has them,
+  with the partner's own rate or amounts where the program gave them some.
 - `GET /feed/v1/campaigns`: the partner's results by campaign, one row for
   each campaign and product with a sale or a click. A campaign is a code the
   partner made beside their main one, for one place they post their link;

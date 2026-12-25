@@ -90,6 +90,8 @@ const NOT_STORED = new Set([
   "inactive_partner",
   "outside_window",
   "no_program",
+  "no_amount",
+  "between_periods",
 ])
 
 async function dispatch(env: Env, product: Product, event: StripeEvent): Promise<string> {

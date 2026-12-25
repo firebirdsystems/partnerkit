@@ -21,10 +21,14 @@ const KNOWN = new Set([
   "maximum",
   "minLength",
   "minItems",
+  "minProperties",
   "items",
   "properties",
+  "propertyNames",
   "required",
   "additionalProperties",
+  "allOf",
+  "oneOf",
 ])
 
 const typeOf = (v: unknown) =>
@@ -74,10 +78,20 @@ export function problems(schema: Schema, value: unknown, at = "$"): string[] {
     const o = value as Record<string, unknown>
     const props = (schema.properties ?? {}) as Record<string, Schema>
     for (const k of (schema.required ?? []) as string[]) if (!(k in o)) out.push(`${at}: lacks ${k}`)
+    if (typeof schema.minProperties === "number" && Object.keys(o).length < schema.minProperties)
+      out.push(`${at}: has too few properties`)
     for (const [k, v] of Object.entries(o)) {
+      if (schema.propertyNames) out.push(...problems(schema.propertyNames as Schema, k, `${at}: the name ${k}`))
       if (props[k]) out.push(...problems(props[k], v, `${at}.${k}`))
       else if (schema.additionalProperties === false) out.push(`${at}: has ${k}, which the schema doesn't`)
+      else if (typeof schema.additionalProperties === "object")
+        out.push(...problems(schema.additionalProperties as Schema, v, `${at}.${k}`))
     }
+  }
+  for (const part of (schema.allOf ?? []) as Schema[]) out.push(...problems(part, value, at))
+  if (schema.oneOf) {
+    const fits = (schema.oneOf as Schema[]).filter((part) => problems(part, value, at).length === 0).length
+    if (fits !== 1) out.push(`${at}: fits ${fits} of the schemas in oneOf, not one`)
   }
   return out
 }

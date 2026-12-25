@@ -1,18 +1,20 @@
 /** What the admin can do to a partner: add, approve, edit, disable and so on. */
 
 import { CODE_HELP, normalizeCode } from "../codes"
-import { productIds } from "../config"
+import { productConfig, productIds } from "../config"
 import { isUniqueViolation, type D1Database } from "../d1"
 import { welcomeEmail } from "../email"
 import type { Env } from "../env"
 import { back, day } from "../html"
+import type { Form } from "../http"
+import { fromUnits, toUnits } from "../money"
 import { type PartnerRow, liveCode, revokeAccess, sendLoginLink } from "../partner-data"
 import { PARTNER_FIELDS_HELP, partnerFields } from "../partner-fields"
 import { maybeTestCode } from "../test-referral"
 import { DAY_MS, now } from "../time"
 import { isDeclined, shownTo } from "./partners"
 
-export type Field = (name: string) => string
+export type Field = Form
 
 /** The welcome email's link lasts a week: a new partner may not read it right away. */
 const WELCOME_LINK_TTL = 7 * DAY_MS
@@ -248,13 +250,37 @@ async function setStatus({ db, p, here, stamp, field }: ActionRequest): Promise<
   )
 }
 
+/**
+ * A blank field clears the partner's own rate or amount. A missing one is left alone: the page was
+ * loaded before the product's terms changed.
+ */
 async function setRates({ db, p, here, stamp, field }: ActionRequest): Promise<Response> {
   // Every configured product, unlisted ones included: their sales still earn.
-  const rates = productIds().map((product) => ({ product, bps: parseRate(field(product)) }))
+  const products = productIds().map((product) => ({ product, amounts: productConfig(product)!.terms.amounts }))
+  const rates = products
+    .filter(({ product, amounts }) => !amounts && field.has(product))
+    .map(({ product }) => ({ product, bps: parseRate(field(product)) }))
   if (rates.some((r) => r.bps === undefined))
     return back(here, "err", "A rate is a percentage from 0 to 100, like 25 or 22.5, or blank.")
-  await db.batch(
-    rates.map(({ product, bps }) =>
+  const amounts = products.flatMap(({ product, amounts }) =>
+    Object.keys(amounts ?? {})
+      .filter((currency) => field.has(`${product}.${currency}`))
+      .map((currency) => {
+        const typed = field(`${product}.${currency}`)
+        return { product, currency, cents: typed === "" ? null : (fromUnits(typed, currency) ?? undefined) }
+      }),
+  )
+  if (rates.length + amounts.length === 0)
+    return back(here, "err", "The products' terms changed after this page loaded, so nothing was saved. Try again.")
+  const bad = amounts.find((a) => a.cents === undefined)
+  if (bad)
+    return back(
+      here,
+      "err",
+      `An amount is a plain number in its currency, like ${toUnits(1250, bad.currency)} for ${bad.currency.toUpperCase()}, or blank.`,
+    )
+  await db.batch([
+    ...rates.map(({ product, bps }) =>
       bps === null
         ? db.prepare("DELETE FROM partner_rates WHERE partner_id = ? AND product = ?").bind(p.id, product)
         : db
@@ -265,7 +291,20 @@ async function setRates({ db, p, here, stamp, field }: ActionRequest): Promise<R
             )
             .bind(p.id, product, bps, stamp),
     ),
-  )
+    ...amounts.map(({ product, currency, cents }) =>
+      cents === null
+        ? db
+            .prepare("DELETE FROM partner_amounts WHERE partner_id = ? AND product = ? AND currency = ?")
+            .bind(p.id, product, currency)
+        : db
+            .prepare(
+              `INSERT INTO partner_amounts (partner_id, product, currency, cents, set_at) VALUES (?1, ?2, ?3, ?4, ?5)
+           ON CONFLICT (partner_id, product, currency) DO UPDATE SET cents = excluded.cents, set_at = excluded.set_at
+           WHERE partner_amounts.cents <> excluded.cents`,
+            )
+            .bind(p.id, product, currency, cents!, stamp),
+    ),
+  ])
   return back(here, "msg", "Rates saved. They apply to payments recorded from now on.")
 }
 

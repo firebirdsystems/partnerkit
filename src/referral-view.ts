@@ -9,9 +9,11 @@ import { now } from "./time"
 function outcome(r: ReferralDetail): string {
   const paidOut = `Paid out${r.payout_at ? ` on ${esc(day(r.payout_at))}` : ""}, in <a href="/portal/referrals?payout=${encodeURIComponent(r.payout_id ?? "")}">payout ${esc(r.payout_id)}</a>.`
   if (r.reversed_reason === "outside_window") {
-    const span =
-      r.window_months === null ? "the time we pay for" : r.window_months === 1 ? "a month" : `${r.window_months} months`
-    const late = `This payment came more than ${span} after the customer's first commissioned payment, so it earns nothing.`
+    const span = r.window_months === null ? "the time we pay for" : months(r.window_months)
+    const late =
+      r.window_payments === null
+        ? `This payment came more than ${span} after the customer's first commissioned payment, so it earns nothing.`
+        : `This came after ${firstPayments(r.window_payments)}, and the terms it was recorded under pay on no later one, so it earns nothing.`
     // Stripe can report the customer's first payment last, after this sale was paid out. See
     // closeWindow.
     return r.state === "paid"
@@ -34,6 +36,9 @@ function outcome(r: ReferralDetail): string {
   return "Reversed, so it earns nothing."
 }
 
+const months = (n: number) => (n === 1 ? "a month" : `${n} months`)
+const firstPayments = (n: number) => `the customer's first ${n === 1 ? "payment" : `${n} payments`}`
+
 /** Why an adjustment row was made, by the name its plan carries (see commissions.ts). */
 const ADJUSTMENT_NOTES: Record<string, string> = {
   Refund: "refunded after this was paid out",
@@ -43,13 +48,31 @@ const ADJUSTMENT_NOTES: Record<string, string> = {
   "Payout difference": "the payout sent differed from your balance; its two rows cancel out",
 }
 
+function invoiceNote(r: ReferralDetail): string {
+  if (!r.invoice) return ""
+  if (r.fixed_cents !== null)
+    return `<p class="muted">The fixed amount is for the whole invoice. It is divided between the invoice's payments by how much each one paid, and the shares add up to it exactly. Each payment has its own row under Referrals.</p>`
+  return `<p class="muted">The commission is worked out and rounded once, on the whole invoice, then divided between its payments by how much each one paid. The shares add up to it exactly, so one share can differ slightly from your rate applied to that payment alone. Each payment has its own row under Referrals.</p>`
+}
+
+function windowNote(r: ReferralDetail): string {
+  if (r.window_payments !== null)
+    return `<p class="muted">Recorded under terms that pay on ${firstPayments(r.window_payments)} only.</p>`
+  if (r.window_months !== null)
+    return `<p class="muted">Recorded under terms that pay on a customer's payments for ${months(r.window_months)} from their first.</p>`
+  return ""
+}
+
 /** Also used by the admin's Test page, for a commission no partner has. */
 export function referralView(r: ReferralDetail): string {
   const cash = (cents: number) => money(cents, r.currency)
   const live = (row: Referral) => (row.state === "reversed" ? 0 : row.amount_cents)
   // A sale not yet paid out is reduced in place. One already paid out gains adjustment rows.
   const inPlace = live(r) - r.earned_cents
-  const rate = ["Your rate when it was recorded", percent(r.rate_bps)]
+  const rate =
+    r.fixed_cents === null
+      ? ["Your rate when it was recorded", percent(r.rate_bps)]
+      : ["Your fixed amount for a payment, when it was recorded", cash(r.fixed_cents)]
   const rows = [
     ...(r.invoice
       ? [
@@ -89,7 +112,7 @@ export function referralView(r: ReferralDetail): string {
   return `<h1>Commission <span class="muted">of ${esc(day(r.paid_at))}</span></h1>
 <p>${esc(productName(r.product))} · ${esc(r.plan)}${r.campaign === null ? "" : ` · by your campaign ${esc(r.campaign)}`}</p>
 ${table(["", ""], rows, [1])}
-${r.invoice ? `<p class="muted">The commission is worked out and rounded once, on the whole invoice, then divided between its payments by how much each one paid. The shares add up to it exactly, so one share can differ slightly from your rate applied to that payment alone. Each payment has its own row under Referrals.</p>` : ""}
+${invoiceNote(r)}
 <p>${outcome(r)}</p>
-${r.window_months === null ? "" : `<p class="muted">Recorded under terms that pay on a customer's payments for ${r.window_months === 1 ? "a month" : `${r.window_months} months`} from their first.</p>`}`
+${windowNote(r)}`
 }

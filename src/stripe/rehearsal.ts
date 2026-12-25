@@ -1,7 +1,16 @@
 /** Test referrals: what the webhook does with a sale made from the admin's Test page. */
 
-import { type Sale, isPartnerCode, promotionCredit, worthOf } from "../commissions"
-import { type Product, type ProductConfig, productConfig } from "../config"
+import {
+  type Pay,
+  type Sale,
+  isPartnerCode,
+  noAmountReason,
+  passesOver,
+  payOn,
+  promotionCredit,
+  worthOf,
+} from "../commissions"
+import { type Product, type TermsConfig, productConfig } from "../config"
 import type { Env } from "../env"
 import {
   type PromotionCredit,
@@ -55,8 +64,13 @@ export async function rehearse(
     } else if (!sale) {
       await saleSeen(env, run, id, at, { state: "free" })
     } else {
-      const worked = await workOut(sale(), productConfig(product)!.terms)
-      await saleSeen(env, run, id, at, { state: "worked", worked })
+      const made = sale()
+      const terms = productConfig(product)!.terms
+      const pay = payOn(terms, made.currency)
+      // In the order saveSale checks.
+      if (passesOver(made, terms)) await saleSeen(env, run, id, at, { state: "between" })
+      else if (!pay) await saleSeen(env, run, id, at, { state: "refused", reason: noAmountReason(made.currency) })
+      else await saleSeen(env, run, id, at, { state: "worked", worked: await workOut(made, terms, pay) })
     }
   } catch (err) {
     await saleSeen(env, run, id, at, { state: "failed", reason: (err as Error).message })
@@ -65,15 +79,17 @@ export async function rehearse(
   return TEST_REFERRAL
 }
 
-async function workOut(sale: Sale, terms: ProductConfig["terms"]): Promise<WorkedOut> {
-  const { rateBps, payableAt, parts } = await worthOf(sale, terms, null)
+async function workOut(sale: Sale, terms: TermsConfig, pay: Pay): Promise<WorkedOut> {
+  const { rateBps, fixedCents, payableAt, parts } = await worthOf(sale, terms, pay)
   return {
     plan: sale.plan,
     paid_at: sale.paidAt,
     payable_at: payableAt,
     currency: sale.currency,
     rate_bps: rateBps,
-    window_months: terms.months,
+    fixed_cents: fixedCents,
+    window_months: terms.months ?? null,
+    window_payments: terms.payments ?? null,
     basis_cents: sale.basisCents,
     earned_cents: parts.reduce((sum, p) => sum + p.earnedCents, 0),
     payments: parts.length,

@@ -5,10 +5,12 @@
  */
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
 import type { Env } from "../src/env"
+import { configure, program } from "../src/config"
 import { latestTest, startTest, testSale } from "../src/test-referral"
 import { createD1 } from "./helpers/d1"
 import { insertCommission } from "./helpers/fixtures"
 import { deliver, SECRETS } from "./helpers/stripe"
+import { setTerms } from "./helpers/terms"
 import { fixtures } from "./fixtures/stripe"
 
 let db: ReturnType<typeof createD1>
@@ -36,7 +38,11 @@ beforeEach(() => {
   vi.spyOn(console, "warn").mockImplementation(() => {})
   vi.spyOn(console, "error").mockImplementation(() => {})
 })
-afterEach(() => vi.restoreAllMocks())
+const EXAMPLE = program()
+afterEach(() => {
+  configure(EXAMPLE)
+  vi.restoreAllMocks()
+})
 
 const row = (id: string) =>
   db.raw.prepare("SELECT * FROM commissions WHERE id = ?").get(id) as Record<string, any> | undefined
@@ -54,8 +60,21 @@ function stubInvoicePayments() {
 
 describe("captured Stripe events", () => {
   it("are from one API version in each capture", () => {
-    const { invoicePayments: _, invoiceTrial, sessionFree, ...main } = fixtures()
-    for (const capture of [Object.values(main), [invoiceTrial, sessionFree]])
+    const {
+      invoicePayments: _,
+      invoiceTrial,
+      sessionFree,
+      invoiceSeat,
+      invoiceItem,
+      invoiceRestart,
+      invoiceTrialEnded,
+      ...main
+    } = fixtures()
+    for (const capture of [
+      Object.values(main),
+      [invoiceTrial, sessionFree],
+      [invoiceSeat, invoiceItem, invoiceRestart, invoiceTrialEnded],
+    ])
       expect(new Set(capture.map((e) => e.api_version)).size).toBe(1)
   })
 
@@ -176,6 +195,45 @@ describe("captured Stripe events", () => {
     const r = await deliver(env, "harbor", f.sessionCompleted)
     expect(r.body).toEqual({ received: true, ignored: "test mode" })
     expect(row(f.sessionCompleted.data.object.payment_intent)).toBeUndefined()
+  })
+
+  it("an invoice between renewals earns a rate its share, and no fixed amount or first payment", async () => {
+    const between = [f.invoiceSeat, f.invoiceItem, f.invoiceRestart]
+    // Stripe marks the new plan's whole year as a proration, as it does the added seat.
+    for (const event of [f.invoiceSeat, f.invoiceRestart]) {
+      const charged = event.data.object.lines.data.filter((l: any) => l.amount > 0)
+      expect(charged.map((l: any) => l.parent.subscription_item_details.proration)).toEqual([true])
+      expect(event.data.object.billing_reason).toBe("subscription_update")
+    }
+    expect(f.invoiceItem.data.object.billing_reason).toBe("manual")
+    for (const terms of [
+      { amounts: { usd: 1500 }, months: 12, holdDays: 60 },
+      { rateBps: 2000, payments: 1 as const, holdDays: 60 },
+    ]) {
+      setTerms("cadence", terms)
+      for (const event of between) expect((await deliver(env, "cadence", event)).body.outcome).toBe("between_periods")
+    }
+    expect(db.raw.prepare("SELECT * FROM commissions").all()).toEqual([])
+    setTerms("cadence", { rateBps: 2000, months: 12, holdDays: 60 })
+    vi.spyOn(globalThis, "fetch").mockImplementation(async () => new Response(JSON.stringify(f.invoicePayments)))
+    for (const event of between) expect((await deliver(env, "cadence", event)).body.outcome).toBe("recorded")
+    expect(between.map((e) => [row(e.data.object.id)!.basis_cents, row(e.data.object.id)!.amount_cents])).toEqual([
+      [1000, 200],
+      [500, 100],
+      [8000, 1600],
+    ])
+    // Dated by the plan paid for, not the credit before it.
+    const year = f.invoiceRestart.data.object.lines.data[1].period.start
+    expect(row(f.invoiceRestart.data.object.id)).toMatchObject({ window_at: iso(year) })
+  })
+
+  it("the first paid invoice of a trial ended early is a payment, though Stripe calls it an update", async () => {
+    vi.spyOn(globalThis, "fetch").mockImplementation(async () => new Response(JSON.stringify(f.invoicePayments)))
+    const invoice = f.invoiceTrialEnded.data.object
+    expect(invoice.billing_reason).toBe("subscription_update")
+    setTerms("cadence", { amounts: { usd: 1500 }, payments: 1, holdDays: 60 })
+    expect((await deliver(env, "cadence", f.invoiceTrialEnded)).body.outcome).toBe("recorded")
+    expect(row(invoice.id)).toMatchObject({ basis_cents: 1000, amount_cents: 1500, fixed_cents: 1500 })
   })
 
   it.each(["cadence", "harbor"] as const)(

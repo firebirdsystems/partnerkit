@@ -22,6 +22,8 @@ const config: ProgramConfig = {
       blurb: "Example Notes keeps a team's notes in one place. Try it free for 30 days:",
       sale: "subscription",
       // 20% of each payment for a subscription's first 12 months, payable 60 days after the payment.
+      // For a fixed amount, or the first payment only, see docs/terms.md in the package:
+      //   terms: { amounts: { usd: 1500 }, payments: 1, holdDays: 60 },
       terms: { rateBps: 2000, months: 12, holdDays: 60 },
     },
     atlas: {

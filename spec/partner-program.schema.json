@@ -16,7 +16,7 @@
   ],
   "properties": {
     "spec": {
-      "const": 1
+      "enum": [1, 2]
     },
     "software": {
       "type": "object",
@@ -81,22 +81,60 @@
           "terms": {
             "type": "object",
             "additionalProperties": false,
-            "required": ["rate_bps", "months", "hold_days"],
+            "required": ["hold_days"],
             "properties": {
               "rate_bps": {
                 "type": "integer",
                 "minimum": 0,
                 "maximum": 10000
               },
+              "amounts": {
+                "type": "object",
+                "minProperties": 1,
+                "propertyNames": {
+                  "pattern": "^[a-z]{3}$"
+                },
+                "additionalProperties": {
+                  "type": "integer",
+                  "minimum": 0
+                }
+              },
               "months": {
                 "type": ["integer", "null"],
+                "minimum": 1
+              },
+              "payments": {
+                "type": "integer",
                 "minimum": 1
               },
               "hold_days": {
                 "type": "integer",
                 "minimum": 0
               }
-            }
+            },
+            "allOf": [
+              {
+                "oneOf": [
+                  {
+                    "required": ["rate_bps"]
+                  },
+                  {
+                    "required": ["amounts"]
+                  }
+                ]
+              },
+              {
+                "oneOf": [
+                  {
+                    "required": ["months"]
+                  },
+                  {
+                    "required": ["payments"]
+                  }
+                ]
+              }
+            ],
+            "description": "With spec 1, always rate_bps and months."
           }
         }
       }

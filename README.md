@@ -19,6 +19,8 @@ stays in your own database.
   to copy and your logos to download, a link for each campaign with its own
   results, each commission as it comes in (with no customer details), CSV
   export, and tokens for a JSON feed.
+- **Terms you choose.** A percentage or a fixed amount, for some months, for
+  as long as a subscription lasts, or on the first payment only.
 - **An admin** behind Cloudflare Access: applications, partners, per-partner
   rates, payouts recorded against what is payable, and what each partner was
   paid in a year. Partners get an email when you record a payout, and you get

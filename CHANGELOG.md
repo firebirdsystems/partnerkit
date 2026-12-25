@@ -8,6 +8,28 @@ include breaking changes; each one is called out here.
 A release that changes the database adds a file to `schema/`. Deploying with
 the template's `npm run deploy` applies it before the new code goes up.
 
+## Unreleased
+
+- **Fixed amounts.** A product's terms can pay `amounts: { usd: 1500 }` for
+  each payment in place of a percentage, with an amount for each currency you
+  sell in. A partner can have amounts of their own, set where their own rate
+  is.
+- **First payment only.** `payments: 1` in place of `months` pays on a
+  customer's first payment and none after it.
+- See [Commission terms](docs/terms.md). Every existing config works as it
+  is. **Moving a running product from `months` to `payments: 1` ends the
+  commission on its running subscriptions at their next renewal**, as
+  shortening `months` always has.
+- A program that uses either publishes its description as `spec: 2`. A site
+  that lists programs must read spec 2 before it can show yours;
+  partnerkit.net does. Other programs still publish spec 1.
+- The feed has `GET /feed/v1/terms`, with a partner's terms in full. The
+  summary's `terms` keeps its fields: a fixed amount shows as `rate_bps: 0`,
+  and first payment only as `months: 1`.
+- **Database:** adds `0008_terms.sql`. `npm run deploy` applies it. If you
+  deploy another way, apply it first: without it no sale is recorded (Stripe
+  retries them for up to three days), and partners' pages in the admin fail.
+
 ## 0.5.0
 
 - **Campaigns.** Partners can make a link for each place they post, such as

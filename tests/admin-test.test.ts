@@ -7,6 +7,7 @@ import { location, setupAdmin, textRowsAfter } from "./helpers/admin-harness"
 import { allRows } from "./helpers/ledger"
 import { deliver, event, SECRETS } from "./helpers/stripe"
 import { cbInvoice, hvSession } from "./helpers/stripe-handler"
+import { setTerms } from "./helpers/terms"
 
 const t = setupAdmin()
 
@@ -742,5 +743,81 @@ describe("starting, checking and ending", () => {
     expect(before).toContain(
       `<a href="/admin/test/cadence">Cadence Notes</a>, <a href="/admin/test/harbor">Harbor</a>. A test shows`,
     )
+  })
+})
+
+describe("a test of a product that pays a fixed amount", () => {
+  it("shows the amount, and the commission as a partner would see it", async () => {
+    setTerms("harbor", { amounts: { usd: 2500 }, months: null, holdDays: 60 })
+    await buyHarbor(await start("harbor"))
+    expect((await steps("harbor"))[COMMISSION]).toEqual([
+      "Works",
+      "$25.00: the fixed amount for a payment in USD, whatever was paid.",
+    ])
+    const { html } = await t.get("/admin/test/harbor")
+    expect(html).toContain("It works: a sale through a partner's link earns them a commission.")
+    const partner = html.slice(html.indexOf("What the partner would see"))
+    expect(partner).toContain(
+      '<td>Your fixed amount for a payment, when it was recorded</td><td class="num">$25.00</td>',
+    )
+    expect(partner).toContain("<strong>$25.00</strong>")
+    expect(allRows(t.db)).toEqual([])
+  })
+
+  it("says that a sale in a currency with no amount wouldn't be recorded", async () => {
+    setTerms("harbor", { amounts: { usd: 2500 }, months: null, holdDays: 60 })
+    await buyHarbor(await start("harbor"), { currency: "eur" })
+    const all = await steps("harbor")
+    expect(all[OURS]).toEqual([
+      "Problem",
+      "The sale would not be recorded: it was paid in EUR, and the product&#39;s amounts in the config have none for that currency. If the checkout sent the wrong thing, correct it and buy again: a resent event still says what it did. If the config was wrong, correct that and resend the event from Stripe.",
+    ])
+    const { html } = await t.get("/admin/test/harbor")
+    expect(html).not.toContain("It works:")
+    expect(html).not.toContain("What the partner would see")
+    expect(allRows(t.db)).toEqual([])
+    expect(allRows(t.db, "unrecorded")).toEqual([])
+  })
+
+  it("doesn't let an invoice for a change within a period undo a pass, or count as one", async () => {
+    setTerms("cadence", { amounts: { usd: 500 }, months: 12, holdDays: 60 })
+    const code = await start("cadence")
+    const invoice = (id: string, paidAt: number, over: object) =>
+      event(
+        "invoice.paid",
+        cbInvoice(id, {
+          status_transitions: { paid_at: paidAt },
+          parent: { subscription_details: { subscription: "sub_1", metadata: { referral_code: code } } },
+          ...over,
+        }),
+      )
+    const seat = {
+      billing_reason: "subscription_update",
+      lines: { data: [{ amount: 60, period: { start: 1 }, proration: true }] },
+    }
+    await deliver(t.env, "cadence", invoice("in_seat0", 1000, seat))
+    const alone = await steps("cadence")
+    expect(alone[OURS][0]).toBe("Works")
+    expect(alone[COMMISSION]).toEqual([
+      "Can't tell",
+      "Not tested: it starts no billing period: it is for a change or an extra between renewals, which these terms do not count as a payment. A real one would earn nothing either.",
+    ])
+    expect((await t.get("/admin/test/cadence")).html).not.toContain("It works")
+    await deliver(t.env, "cadence", invoice("in_1", 2000, { billing_reason: "subscription_create" }))
+    await deliver(t.env, "cadence", invoice("in_seat", 3000, seat))
+    expect((await steps("cadence"))[COMMISSION][0]).toBe("Works")
+    expect((await t.get("/admin/test/cadence")).html).toContain("It works")
+  })
+
+  it("shows first payment only in what the partner would see", async () => {
+    setTerms("cadence", { rateBps: 2000, payments: 1, holdDays: 60 })
+    const code = await start("cadence")
+    const invoice = cbInvoice("in_1", {
+      billing_reason: "subscription_create",
+      parent: { subscription_details: { subscription: "sub_1", metadata: { referral_code: code } } },
+    })
+    await deliver(t.env, "cadence", event("invoice.paid", invoice))
+    const { html } = await t.get("/admin/test/cadence")
+    expect(html).toContain("Recorded under terms that pay on the customer's first payment only.")
   })
 })

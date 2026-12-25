@@ -5,7 +5,14 @@ import type { Env, SendEmail } from "./env"
 import service from "./service"
 
 export { PartnerLookup } from "./lookup-entrypoint"
-export { checkProgram, type LookColors, type LookConfig, type ProductConfig, type ProgramConfig } from "./config"
+export {
+  checkProgram,
+  type LookColors,
+  type LookConfig,
+  type ProductConfig,
+  type ProgramConfig,
+  type TermsConfig,
+} from "./config"
 export type { Env, SendEmail } from "./env"
 export type { ReferralPartner } from "./lookup"
 export { resend } from "./resend"

@@ -107,6 +107,94 @@
         }
       }
     },
+    "terms": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["generated_at", "products"],
+      "properties": {
+        "generated_at": {
+          "type": "string",
+          "pattern": "^\\d{4}-\\d{2}-\\d{2}T\\d{2}:\\d{2}:\\d{2}(\\.\\d+)?Z$"
+        },
+        "products": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["product", "name", "sale", "terms"],
+            "properties": {
+              "product": {
+                "type": "string",
+                "pattern": "^[a-z][a-z0-9_]{0,31}$"
+              },
+              "name": {
+                "type": "string"
+              },
+              "sale": {
+                "enum": ["subscription", "one_time"]
+              },
+              "terms": {
+                "type": "object",
+                "additionalProperties": false,
+                "required": ["hold_days"],
+                "properties": {
+                  "rate_bps": {
+                    "type": "integer",
+                    "minimum": 0,
+                    "maximum": 10000
+                  },
+                  "amounts": {
+                    "type": "object",
+                    "minProperties": 1,
+                    "propertyNames": {
+                      "pattern": "^[a-z]{3}$"
+                    },
+                    "additionalProperties": {
+                      "type": "integer",
+                      "minimum": 0
+                    }
+                  },
+                  "months": {
+                    "type": ["integer", "null"],
+                    "minimum": 1
+                  },
+                  "payments": {
+                    "type": "integer",
+                    "minimum": 1
+                  },
+                  "hold_days": {
+                    "type": "integer",
+                    "minimum": 0
+                  }
+                },
+                "allOf": [
+                  {
+                    "oneOf": [
+                      {
+                        "required": ["rate_bps"]
+                      },
+                      {
+                        "required": ["amounts"]
+                      }
+                    ]
+                  },
+                  {
+                    "oneOf": [
+                      {
+                        "required": ["months"]
+                      },
+                      {
+                        "required": ["payments"]
+                      }
+                    ]
+                  }
+                ]
+              }
+            }
+          }
+        }
+      }
+    },
     "campaigns": {
       "type": "object",
       "additionalProperties": false,

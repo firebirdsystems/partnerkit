@@ -163,6 +163,7 @@ function invoiceSale(
     paidAt: unixToIso(paidAtUnix),
     windowAt,
     customerEmail: str(invoice.customer_email),
+    betweenPeriods: !startsPeriod(invoice, charged),
   }
 }
 
@@ -170,9 +171,26 @@ function invoiceSale(
 const isSubscriptionLine = (line: Record<string, unknown> | null) =>
   line?.type === "subscription" || obj(line?.parent)?.type === "subscription_item_details"
 
-/** `proration` before API version 2025-03-31, under parent.subscription_item_details since. */
-const isProration = (line: Record<string, unknown> | null) =>
-  line?.proration === true || obj(obj(line?.parent)?.subscription_item_details)?.proration === true
+/** `proration` before API version 2025-03-31, under one of the parent's details since. */
+const isProration = (line: Record<string, unknown> | null) => {
+  const parent = obj(line?.parent)
+  return (
+    line?.proration === true ||
+    obj(parent?.subscription_item_details)?.proration === true ||
+    obj(parent?.invoice_item_details)?.proration === true
+  )
+}
+
+/**
+ * Whether the invoice starts a billing period. A trial ended early arrives as an update, with a
+ * subscription line that isn't a proration. A change of plan that starts a new period can't be told
+ * from an added seat: Stripe marks both as prorations. Threshold invoices are left out because
+ * their period is billed again at renewal.
+ */
+const startsPeriod = (invoice: Record<string, unknown>, charged: (Record<string, unknown> | null)[]) =>
+  invoice.billing_reason === "subscription_create" ||
+  invoice.billing_reason === "subscription_cycle" ||
+  (invoice.billing_reason !== "subscription_threshold" && charged.some((l) => isSubscriptionLine(l) && !isProration(l)))
 
 /** "1 × Notes Team (at $9.00 / month)" becomes "Notes Team, monthly". */
 export function planLabel(description: string | null): string | null {

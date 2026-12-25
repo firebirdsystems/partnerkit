@@ -17,6 +17,7 @@ import {
 import { createD1 } from "./helpers/d1"
 import { fakeEmail } from "./helpers/email"
 import { insertCommission } from "./helpers/fixtures"
+import { setTerms } from "./helpers/terms"
 
 let db: ReturnType<typeof createD1>
 let email: ReturnType<typeof fakeEmail>
@@ -47,8 +48,8 @@ describe("termsFor", () => {
       "INSERT INTO partner_rates (partner_id, product, rate_bps, set_at) VALUES (1, 'harbor', 4000, '2026-01-01'), (2, 'cadence', 1000, '2026-01-01')",
     )
     expect(await termsFor(env, 1)).toEqual([
-      { product: "cadence", rate_bps: 2000, months: 12, hold_days: 60 },
-      { product: "harbor", rate_bps: 4000, months: null, hold_days: 60 },
+      { product: "cadence", rate_bps: 2000, amounts: null, months: 12, payments: null, hold_days: 60 },
+      { product: "harbor", rate_bps: 4000, amounts: null, months: null, payments: null, hold_days: 60 },
     ])
   })
 })
@@ -531,5 +532,18 @@ describe("sendLoginLink", () => {
     )
     expect(r).toEqual({ sent: false, hash: expect.any(String) })
     expect(links()).toHaveLength(0)
+  })
+})
+
+describe("termsFor, with terms beyond a rate for some months", () => {
+  it("gives a partner's own amount in its currency, and leaves their own rate aside", async () => {
+    setTerms("cadence", { amounts: { usd: 1500, eur: 1400 }, payments: 1, holdDays: 30 })
+    db.raw.exec(`INSERT INTO partner_amounts VALUES (1, 'cadence', 'eur', 2000, 'x'), (1, 'cadence', 'gbp', 5, 'x'),
+        (1, 'harbor', 'usd', 7, 'x'), (2, 'cadence', 'usd', 9900, 'x');
+      INSERT INTO partner_rates VALUES (1, 'cadence', 5000, 'x')`)
+    expect(await termsFor(env, 1)).toEqual([
+      { product: "cadence", rate_bps: 0, amounts: { usd: 1500, eur: 2000 }, months: null, payments: 1, hold_days: 30 },
+      { product: "harbor", rate_bps: 3000, amounts: null, months: null, payments: null, hold_days: 60 },
+    ])
   })
 })

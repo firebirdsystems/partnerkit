@@ -5,8 +5,9 @@
  * indexes), and D1's error text.
  */
 import { env } from "cloudflare:test"
-import { beforeEach, describe, expect, it } from "vitest"
+import { beforeEach, describe, expect, it, onTestFinished } from "vitest"
 import { recordPayout, recordSale, sweep } from "../../src/commissions"
+import { configure, program } from "../../src/config"
 import { isUniqueViolation } from "../../src/d1"
 import { REQUESTED_CLASH } from "../../src/partner-data"
 import { makeFile, openFiles } from "../../src/paypal-file"
@@ -34,6 +35,7 @@ describe("the schema on D1", () => {
       "grants",
       "heartbeats",
       "login_links",
+      "partner_amounts",
       "partner_rates",
       "partners",
       "payouts",
@@ -376,6 +378,30 @@ describe("the commission window on D1 (ids passed through json_each)", () => {
     expect(await commission("in_13")).toMatchObject({ state: "paid", reversed_reason: "outside_window" })
     expect(await commission("in_13:adj:1")).toMatchObject({ amount_cents: -4000, state: "payable" })
     expect(await commission("in_1")).toMatchObject({ state: "held" })
+  })
+
+  it("pays a fixed amount on the first payment only, the partner's own, whichever payment arrives first", async () => {
+    const example = program()
+    onTestFinished(() => void configure(example))
+    configure({
+      ...example,
+      products: {
+        ...example.products,
+        cadence: { ...example.products.cadence!, terms: { amounts: { usd: 3000 }, payments: 1, holdDays: 60 } },
+      },
+    })
+    const id = await addPartner("sarah")
+    await env.DB.prepare("INSERT INTO partner_amounts VALUES (?, 'cadence', 'usd', 4500, 'x')").bind(id).run()
+    expect(await invoice("in_2", "2026-02-15T10:00:00.000Z")).toBe("recorded")
+    expect(await commission("in_2")).toMatchObject({ rate_bps: 0, fixed_cents: 4500, window_payments: 1 })
+    await env.DB.prepare("UPDATE commissions SET state = 'payable'").run()
+    await recordPayout(workerEnv, id, "usd", "PP-1", "admin@x")
+    expect(await invoice("in_1", "2026-01-15T10:00:00.000Z")).toBe("recorded")
+    expect(await commission("in_2")).toMatchObject({ state: "paid", reversed_reason: "outside_window" })
+    expect(await commission("in_2:adj:1")).toMatchObject({ amount_cents: -4500, state: "payable" })
+    expect(await commission("in_1")).toMatchObject({ state: "held", amount_cents: 4500 })
+    expect(await invoice("in_3", "2026-03-15T10:00:00.000Z")).toBe("outside_window")
+    expect(await invoice("in_2", "2026-02-15T10:00:00.000Z")).toBe("duplicate")
   })
 })
 

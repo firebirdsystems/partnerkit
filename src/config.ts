@@ -15,13 +15,7 @@ export interface ProductConfig {
   blurb: string
   /** A "subscription" earns on each invoice.paid. A "one_time" product earns on checkout.session.completed. */
   sale: "subscription" | "one_time"
-  /**
-   * What partners earn. rateBps is the share of the pre-tax payment in basis points (2000 is 20%). months is
-   * how long a customer's subscription payments earn, counted from that customer's first commissioned payment
-   * (coming back after cancelling doesn't restart it), or null for no limit; it must be null for one_time.
-   * holdDays is how long a commission waits before it can be paid out.
-   */
-  terms: { rateBps: number; months: number | null; holdDays: number }
+  terms: TermsConfig
   /**
    * A name for the Stripe account, like "main". Set the same name on every product of the same kind of sale
    * that shares the account; otherwise leave it out. With it set, a product records only the sales whose
@@ -58,6 +52,42 @@ export interface ProductConfig {
   samples?: string[]
   /** Hides the product from partners. Sales that name a partner's code still earn. One product must stay listed. */
   unlisted?: boolean
+}
+
+/**
+ * What a product pays. Give one of `rateBps` and `amounts`, and one of `months` and `payments`:
+ *
+ *   { rateBps: 2000, months: 12, holdDays: 60 }                        20% of each payment for 12 months
+ *   { rateBps: 2000, payments: 1, holdDays: 60 }                       20% of each customer's first payment
+ *   { amounts: { usd: 1500, eur: 1400 }, payments: 1, holdDays: 60 }   $15 or €14 for each new subscriber
+ *   { amounts: { usd: 500 }, months: 12, holdDays: 60 }                $5 a payment for 12 months
+ *
+ * Terms are read when each payment is recorded. Shortening `months`, or moving to `payments`, therefore ends
+ * the commission on subscriptions already running, at their next payment that the new terms leave out.
+ */
+export interface TermsConfig {
+  /** The partner's share of the pre-tax payment, in basis points: 2000 is 20%. */
+  rateBps?: number
+  /**
+   * In place of rateBps: a fixed amount for each payment that earns, by the currency the customer pays in,
+   * in that currency's smallest unit as Stripe counts it. { usd: 1500 } is $15, and { jpy: 1500 } is ¥1500.
+   * A payment in a currency not listed earns nothing, and is listed under Not recorded. The amount isn't
+   * capped at what the customer paid, so a heavily discounted payment still earns all of it.
+   */
+  amounts?: Record<string, number>
+  /**
+   * How long a customer's subscription payments earn, counted from that customer's first commissioned payment
+   * (coming back after cancelling doesn't restart it), or null for no limit. It must be null for a one_time
+   * product.
+   */
+  months?: number | null
+  /**
+   * In place of months, on a subscription: how many of a customer's payments earn, counted from their first
+   * commissioned payment. Only 1 for now: the first payment and none after it, whatever the billing period.
+   */
+  payments?: 1
+  /** Days a commission waits before it can be paid out, so that refunds and chargebacks can settle first. */
+  holdDays: number
 }
 
 /** What partners may use to promote you, shown on their links page. */
@@ -172,7 +202,6 @@ export function checkProgram(config: ProgramConfig): ProgramConfig {
   const fail = (what: string): never => {
     throw new Error(`program.config: ${what}`)
   }
-  const wholeFrom = (value: unknown, min: number) => Number.isInteger(value) && (value as number) >= min
 
   // Used in email subjects and the From name, so it must be one line.
   if (typeof config.company !== "string" || !config.company.trim() || CONTROL.test(config.company))
@@ -215,14 +244,7 @@ export function checkProgram(config: ProgramConfig): ProgramConfig {
     if (!httpsUrl(p.url)) fail(`${at}.url must be an https URL`)
     if (typeof p.blurb !== "string") fail(`${at}.blurb is required`)
     if (p.sale !== "subscription" && p.sale !== "one_time") fail(`${at}.sale must be "subscription" or "one_time"`)
-    const t = p.terms
-    if (!t) fail(`${at}.terms is required`)
-    if (!wholeFrom(t.rateBps, 0) || t.rateBps > 10000)
-      fail(`${at}.terms.rateBps must be a whole number from 0 to 10000`)
-    if (t.months !== null && !wholeFrom(t.months, 1))
-      fail(`${at}.terms.months must be null or a whole number, 1 or more`)
-    if (p.sale === "one_time" && t.months !== null) fail(`${at}.terms.months must be null for a one_time product`)
-    if (!wholeFrom(t.holdDays, 0)) fail(`${at}.terms.holdDays must be a whole number of days, 0 or more`)
+    checkTerms(p, `${at}.terms`, fail)
     if (p.unlisted !== undefined && typeof p.unlisted !== "boolean") fail(`${at}.unlisted must be true or false`)
     if (
       p.stripeAccount !== undefined &&
@@ -255,6 +277,36 @@ export function checkProgram(config: ProgramConfig): ProgramConfig {
 
 const MAX_SAMPLES = 5
 const MAX_FILES = 20
+
+const wholeFrom = (value: unknown, min: number) => Number.isSafeInteger(value) && (value as number) >= min
+
+function checkTerms(p: ProductConfig, at: string, fail: (what: string) => never) {
+  const t = p.terms as { [K in "rateBps" | "amounts" | "months" | "payments" | "holdDays"]?: unknown } | undefined
+  if (typeof t !== "object" || t === null) return fail(`${at} is required`)
+  if ((t.rateBps === undefined) === (t.amounts === undefined)) fail(`${at} must have rateBps or amounts, and not both`)
+  if (t.rateBps !== undefined && (!wholeFrom(t.rateBps, 0) || (t.rateBps as number) > 10000))
+    fail(`${at}.rateBps must be a whole number from 0 to 10000`)
+  if (t.amounts !== undefined) {
+    const amounts = t.amounts
+    if (typeof amounts !== "object" || amounts === null || Array.isArray(amounts) || Object.keys(amounts).length === 0)
+      fail(`${at}.amounts must give an amount for at least one currency, like { usd: 1500 }`)
+    for (const [currency, cents] of Object.entries(amounts as object)) {
+      if (!/^[a-z]{3}$/.test(currency))
+        fail(`${at}.amounts.${currency} must be named by a currency's three lower case letters, like usd`)
+      if (!wholeFrom(cents, 0))
+        fail(
+          `${at}.amounts.${currency} must be a whole number, 0 or more, in the currency's smallest unit: 1500 is $15`,
+        )
+    }
+  }
+  if ((t.months === undefined) === (t.payments === undefined))
+    fail(`${at} must have months or payments, and not both. months: null pays with no limit`)
+  if (t.months !== undefined && t.months !== null && !wholeFrom(t.months, 1))
+    fail(`${at}.months must be null or a whole number, 1 or more`)
+  if (p.sale === "one_time" && t.months !== null) fail(`${at}.months must be null for a one_time product`)
+  if (t.payments !== undefined && t.payments !== 1) fail(`${at}.payments can only be 1, for the first payment only`)
+  if (!wholeFrom(t.holdDays, 0)) fail(`${at}.holdDays must be a whole number of days, 0 or more`)
+}
 
 function checkMaterials(materials: MaterialsConfig, fail: (what: string) => never) {
   if (typeof materials !== "object" || materials === null || Array.isArray(materials))

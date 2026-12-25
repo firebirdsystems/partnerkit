@@ -11,13 +11,20 @@ import { connectSites, cookieDays, offeredProducts, program, programPath, secret
 import { siteUrl, type Env } from "./env"
 import { CONNECT_PATH } from "./connect"
 import { underRateLimit, clientIp, json } from "./http"
+import { productTerms } from "./partner-data"
 import { SCOPES } from "./signed"
+import { exactTerms, isPlain } from "./terms"
 import { DAY_MS, now } from "./time"
 import { publicTotals } from "./totals"
 import { SOFTWARE_VERSION } from "./version"
 
-/** Version of both documents. Adding a field keeps it; changing or removing one needs a new version. */
+/** Version of the status. Adding a field keeps it; changing or removing one needs a new version. */
 export const SPEC_VERSION = 1
+/**
+ * Version of a description with a fixed amount or first payment only. Others stay at spec 1, so
+ * software that reads only that keeps working.
+ */
+export const TERMS_SPEC_VERSION = 2
 
 export const DESCRIPTION_PATH = "/.well-known/partner-program.json"
 export const STATUS_PATH = "/.well-known/partner-program-status.json"
@@ -48,8 +55,9 @@ export async function handleProgramInfo(req: Request, env: Env): Promise<Respons
 
 async function description(env: Env, origin: string) {
   const totals = await publicTotals(env)
+  const terms = offeredProducts().map(([id, p]) => productTerms(id, p))
   return {
-    spec: SPEC_VERSION,
+    spec: terms.every(isPlain) ? SPEC_VERSION : TERMS_SPEC_VERSION,
     software: { version: SOFTWARE_VERSION },
     company: program().company,
     site: siteUrl(env, ""),
@@ -58,12 +66,12 @@ async function description(env: Env, origin: string) {
     feed_url: `${origin}/feed/v1/`,
     status_url: `${origin}${STATUS_PATH}`,
     cookie_days: cookieDays(),
-    products: offeredProducts().map(([id, p]) => ({
+    products: offeredProducts().map(([id, p], i) => ({
       product: id,
       name: p.name,
       url: p.url,
       sale: p.sale,
-      terms: { rate_bps: p.terms.rateBps, months: p.terms.months, hold_days: p.terms.holdDays },
+      terms: exactTerms(terms[i]!),
     })),
     ...(totals && { totals }),
     ...(connectSites().length > 0 && {

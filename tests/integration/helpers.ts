@@ -34,6 +34,7 @@ export async function resetDb() {
     "email_change_requests",
     "login_links",
     "partner_rates",
+    "partner_amounts",
     "refund_failures",
     "charges",
     "paypal_file_rows",

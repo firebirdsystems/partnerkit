@@ -23,8 +23,11 @@ Don't guess these, and don't keep the example's values without asking:
   be: on a site of their own, or served by this service.
 - For each product: its name, address and id. An id is permanent once it has
   a sale.
-- What each product pays: the rate, for how many months, and how long a
-  commission is held. These are promises to partners.
+- What each product pays: a rate or a fixed amount, for how many months or
+  on the first payment only, and how long a commission is held (`terms.md`).
+  These are promises to partners. Changing them on a running program can end
+  commissions partners were promised: read "Changing terms on a running
+  program" there first.
 - Whether each sale is a subscription or a one-time purchase, and which
   products share a Stripe account.
 - Whether email goes through Cloudflare (Workers Paid plan) or another service.

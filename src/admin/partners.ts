@@ -3,9 +3,10 @@
 import { untestedNotice } from "./test"
 import { CODE_PATTERN } from "../codes"
 import type { CommissionRow } from "../commissions"
-import { productName, program } from "../config"
+import { productConfig, productName, program } from "../config"
 import type { Env, Product } from "../env"
 import { day, esc, money, percent, percentNumber, stateLabel, table } from "../html"
+import { toUnits } from "../money"
 import { type PartnerRow, REQUESTED_CLASH } from "../partner-data"
 import { paypalHeldUntil } from "../partner-fields"
 import { render } from "./layout"
@@ -141,6 +142,7 @@ export async function partnerPage(env: Env, flash: string, id: number): Promise<
     { results: payouts },
     balanceMap,
     { results: rates },
+    { results: amounts },
     { results: currencies },
   ] = await Promise.all([
     db.prepare(`SELECT p.*, ${REQUESTED_CLASH} FROM partners p WHERE p.id = ?`).bind(id).first<Application>(),
@@ -165,6 +167,12 @@ export async function partnerPage(env: Env, flash: string, id: number): Promise<
       .prepare("SELECT product, rate_bps, set_at FROM partner_rates WHERE partner_id = ?")
       .bind(id)
       .all<{ product: Product; rate_bps: number; set_at: string }>(),
+    db
+      .prepare(
+        "SELECT product, currency, cents, set_at FROM partner_amounts WHERE partner_id = ? ORDER BY product, currency",
+      )
+      .bind(id)
+      .all<{ product: Product; currency: string; cents: number; set_at: string }>(),
     // Include reversed sales: a refund can arrive between sending the money and recording it.
     db
       .prepare("SELECT DISTINCT currency FROM commissions WHERE partner_id = ? AND parent_id IS NULL ORDER BY currency")
@@ -173,13 +181,34 @@ export async function partnerPage(env: Env, flash: string, id: number): Promise<
   ])
   if (!p) return new Response("Not found", { status: 404 })
   const rateFields = Object.entries(program().products)
-    .map(([product, config]) => {
+    .map(([product, { name, terms }]) => {
+      if (terms.amounts)
+        return Object.entries(terms.amounts)
+          .map(([currency, cents]) => {
+            const own = amounts.find((a) => a.product === product && a.currency === currency)
+            return `<label>${esc(name)}, a payment in ${currency.toUpperCase()}
+    <input name="${product}.${currency}" value="${own ? toUnits(own.cents, currency) : ""}" placeholder="${toUnits(cents, currency)}" size="8" inputmode="decimal">
+    <span class="muted">program ${money(cents, currency)}${own ? `; own amount since ${esc(day(own.set_at))}` : ""}</span></label>`
+          })
+          .join("")
       const own = rates.find((r) => r.product === product)
-      return `<label>${esc(config.name)}
-    <input name="${product}" value="${own ? percentNumber(own.rate_bps) : ""}" placeholder="${percentNumber(config.terms.rateBps)}" size="6" inputmode="decimal">%
-    <span class="muted">program ${percent(config.terms.rateBps)}${own ? `; own rate since ${esc(day(own.set_at))}` : ""}</span></label>`
+      return `<label>${esc(name)}
+    <input name="${product}" value="${own ? percentNumber(own.rate_bps) : ""}" placeholder="${percentNumber(terms.rateBps!)}" size="6" inputmode="decimal">%
+    <span class="muted">program ${percent(terms.rateBps!)}${own ? `; own rate since ${esc(day(own.set_at))}` : ""}</span></label>`
     })
     .join("")
+  // Own rates and amounts that don't apply under the current terms.
+  const setAside = [
+    ...rates
+      .filter((r) => productConfig(r.product)?.terms.amounts)
+      .map((r) => `${productName(r.product)} ${percent(r.rate_bps)}, since ${day(r.set_at)}`),
+    ...amounts
+      .filter((a) => {
+        const config = productConfig(a.product)
+        return config && !Object.hasOwn(config.terms.amounts ?? {}, a.currency)
+      })
+      .map((a) => `${productName(a.product)} ${money(a.cents, a.currency)}, since ${day(a.set_at)}`),
+  ]
   const balances = balanceMap.get(id)
 
   const codeRows = codes
@@ -248,9 +277,10 @@ ${table(["Held", "Payable", "Paid out"], [[sumCell(balances, "held"), sumCell(ba
 <h2>Rates</h2>
 <form class="stack" method="post" action="/admin/partners/${p.id}/rates">
   ${rateFields}
-  <span class="muted">Blank uses the program's rate. A change applies to payments recorded after it; recorded rows keep their rate.</span>
+  <span class="muted">Blank uses the program's rate or amount. A change applies to payments recorded after it; recorded rows keep theirs.</span>
   <button>Save rates</button>
 </form>
+${setAside.length ? `<p class="muted">Set aside, because the product's terms in the config no longer pay that way: ${esc(setAside.join("; "))}. ${setAside.length === 1 ? "It counts" : "They count"} again if the terms go back, so tell this partner what they earn now.</p>` : ""}
 <h2>Codes</h2>
 ${table(["Code", "Created", "State"], codeRows)}
 ${

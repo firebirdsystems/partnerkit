@@ -146,6 +146,8 @@ promotion code, or a payment you refund. Nothing is added to the ledger.
 
 ## More
 
+- [Commission terms](https://github.com/firebirdsystems/partnerkit/blob/main/docs/terms.md): a percentage or a fixed amount, for some
+  months or the first payment only
 - [Payouts and what needs you](https://github.com/firebirdsystems/partnerkit/blob/main/docs/payouts.md): the weekly email, sales that
   weren't recorded, PayPal files, and public totals
 - [The program page, colors and wording](https://github.com/firebirdsystems/partnerkit/blob/main/docs/customizing.md)

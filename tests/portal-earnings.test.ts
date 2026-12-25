@@ -4,6 +4,7 @@ import { configure, program } from "../src/config"
 import { summaryFor } from "../src/partner-data"
 import { insertCommission } from "./helpers/fixtures"
 import { harness, type Harness } from "./helpers/portal-harness"
+import { setTerms } from "./helpers/terms"
 
 let h: Harness
 let id: number
@@ -510,5 +511,50 @@ describe("payouts", () => {
     expect(page).toContain("1 commission<")
     const poId = (result as { id: string }).id
     expect(await html(`/portal/referrals?payout=${poId}`)).toContain("$30.00")
+  })
+})
+
+describe("a product that pays a fixed amount", () => {
+  const FIXED = { amounts: { usd: 1500, eur: 1400 }, payments: 1 as const, holdDays: 60 }
+
+  it("heads its card with the amounts, the partner's own where they have one", async () => {
+    setTerms("cadence", FIXED)
+    expect(await html("/portal")).toContain('<h2>Cadence Notes <span class="muted">· $15.00 or €14.00</span></h2>')
+    h.db.raw.prepare("INSERT INTO partner_amounts VALUES (?, 'cadence', 'usd', 2500, 'x')").run(id)
+    const page = await html("/portal")
+    expect(page).toContain('<h2>Cadence Notes <span class="muted">· $25.00 or €14.00</span></h2>')
+    expect(page).toContain('<h2>Harbor <span class="muted">· 30%</span></h2>')
+  })
+
+  it("says so in the terms on the links page", async () => {
+    setTerms("cadence", FIXED)
+    h.db.raw.prepare("INSERT INTO partner_amounts VALUES (?, 'cadence', 'usd', 2500, 'x')").run(id)
+    expect(await html("/portal/links")).toContain(
+      "<li>Cadence Notes: $25.00 or €14.00, on the first subscription payment of each customer you refer, and on none after.",
+    )
+  })
+
+  it("shows how a commission was worked out, from the ledger", async () => {
+    setTerms("cadence", FIXED)
+    await recordSale(h.env, {
+      id: "in_1",
+      product: "cadence",
+      code: "sarah",
+      plan: "Family",
+      customerRef: "cus_1",
+      chargeId: null,
+      paymentIntent: "pi_1",
+      chargedCents: 1080,
+      basisCents: 1000,
+      currency: "usd",
+      paidAt: "2026-01-15T10:00:00.000Z",
+      windowAt: "2026-01-15T10:00:00.000Z",
+      customerEmail: null,
+    })
+    const { public_id } = h.db.raw.prepare("SELECT public_id FROM commissions").get() as { public_id: string }
+    const page = await html(`/portal/referrals/c_${public_id}`)
+    expect(page).toContain('<td>Your fixed amount for a payment, when it was recorded</td><td class="num">$15.00</td>')
+    expect(page).toContain('<td><strong>It earns you</strong></td><td class="num"><strong>$15.00</strong></td>')
+    expect(page).toContain("Recorded under terms that pay on the customer's first payment only.")
   })
 })
