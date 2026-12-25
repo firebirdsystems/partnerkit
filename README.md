@@ -6,6 +6,8 @@ partners a portal and you an admin. There is no monthly fee and no share of
 your sales, no third-party script on your pages, and your partners' data
 stays in your own database.
 
+![The partner portal's overview: referrals, sales and earnings for each product](.github/portal.png)
+
 ## What you get
 
 - **A ledger from Stripe's own events.** One commission per payment that
