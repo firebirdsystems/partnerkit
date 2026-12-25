@@ -5,6 +5,7 @@
  */
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
 import type { Env } from "../src/env"
+import { latestTest, startTest, testSale } from "../src/test-referral"
 import { createD1 } from "./helpers/d1"
 import { insertCommission } from "./helpers/fixtures"
 import { deliver, SECRETS } from "./helpers/stripe"
@@ -52,13 +53,10 @@ function stubInvoicePayments() {
 }
 
 describe("captured Stripe events", () => {
-  it("are all from one API version", () => {
-    const versions = new Set(
-      Object.values(fixtures())
-        .filter((e) => "api_version" in e)
-        .map((e) => (e as { api_version: string }).api_version),
-    )
-    expect(versions.size).toBe(1)
+  it("are from one API version in each capture", () => {
+    const { invoicePayments: _, invoiceTrial, sessionFree, ...main } = fixtures()
+    for (const capture of [Object.values(main), [invoiceTrial, sessionFree]])
+      expect(new Set(capture.map((e) => e.api_version)).size).toBe(1)
   })
 
   it("a Cadence invoice.paid records the subscription's commission", async () => {
@@ -179,4 +177,31 @@ describe("captured Stripe events", () => {
     expect(r.body).toEqual({ received: true, ignored: "test mode" })
     expect(row(f.sessionCompleted.data.object.payment_intent)).toBeUndefined()
   })
+
+  it.each(["cadence", "harbor"] as const)(
+    "a free %s sale shows a test referral that its code arrived",
+    async (product) => {
+      const code = await startTest(env, product)
+      const event = product === "cadence" ? f.invoiceTrial : f.sessionFree
+      const object = event.data.object
+      const noted = async () => (await latestTest(env, product))!.events
+
+      // As captured, with a partner's code: nothing is recorded, and the checkout isn't blamed.
+      expect((await deliver(env, product, event)).body.outcome).toBe("ignored")
+      expect((await noted()).map((e) => e.step)).toEqual(["event"])
+
+      if (product === "cadence") object.parent.subscription_details.metadata.referral_code = code
+      else object.client_reference_id = code
+      expect((await deliver(env, product, event)).body.outcome).toBe("test referral")
+      expect(testSale(await noted())).toMatchObject({ id: object.id, seen: { state: "free" } })
+
+      // The code lost on the way.
+      await startTest(env, product)
+      if (product === "cadence") object.parent.subscription_details.metadata = {}
+      else object.client_reference_id = null
+      await deliver(env, product, event)
+      expect((await noted()).filter((e) => e.step === "uncoded")).toMatchObject([{ ref: object.id, detail: "none" }])
+      expect(db.raw.prepare("SELECT * FROM commissions").all()).toEqual([])
+    },
+  )
 })

@@ -10,6 +10,17 @@ the template's `npm run deploy` applies it before the new code goes up.
 
 ## Unreleased
 
+- A Test page in the admin shows whether a partner's sale would reach you. It
+  gives you the link of a made-up partner; you open it and buy, and it shows
+  which steps worked, from the link to the commission, and what to fix in one
+  that didn't: a checkout that doesn't pass the code on, a wrong signing
+  secret, an endpoint not sent the right event, a Stripe key without the access
+  it needs, a sale that names another product. A free trial or a 100% off
+  promotion code tests the tracking, and a payment you refund tests the
+  commission too. It works in production, with live events, and adds nothing to
+  the ledger or to any total. The admin's first page says which products have
+  neither a sale nor a test that worked. Adds `schema/0005_test_referrals.sql`.
+
 ## 0.3.0
 
 - `connect` in the program config names sites that may ask your partners to

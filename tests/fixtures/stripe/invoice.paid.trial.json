@@ -1,0 +1,170 @@
+{
+  "api_version": "2026-11-18.endive",
+  "context": "acct_1EXAMPLEtestACCT0",
+  "created": 1798160141,
+  "data": {
+    "object": {
+      "account_country": "US",
+      "account_name": "Sandbox",
+      "account_tax_ids": null,
+      "amount_due": 0,
+      "amount_overpaid": 0,
+      "amount_paid": 0,
+      "amount_remaining": 0,
+      "amount_shipping": 0,
+      "application": null,
+      "attempt_count": 0,
+      "attempted": true,
+      "auto_advance": false,
+      "automatic_tax": {
+        "disabled_reason": null,
+        "enabled": false,
+        "liability": null,
+        "provider": null,
+        "status": null
+      },
+      "automatically_finalizes_at": null,
+      "billing_reason": "subscription_create",
+      "collection_method": "charge_automatically",
+      "created": 1798160140,
+      "currency": "usd",
+      "custom_fields": null,
+      "customer": "cus_Vs712sW6BIZbeR",
+      "customer_account": null,
+      "customer_address": null,
+      "customer_email": "family@example.com",
+      "customer_name": null,
+      "customer_phone": null,
+      "customer_shipping": null,
+      "customer_tax_exempt": "none",
+      "customer_tax_ids": [],
+      "default_payment_method": null,
+      "default_source": null,
+      "default_tax_rates": [],
+      "description": null,
+      "discounts": [],
+      "due_date": null,
+      "effective_at": 1798160140,
+      "ending_balance": 0,
+      "footer": null,
+      "from_invoice": null,
+      "hosted_invoice_url": "https://redacted.example/",
+      "id": "in_1UqMnIBzRqgPm2gLUQ3PaMwD",
+      "invoice_pdf": "https://redacted.example/",
+      "issuer": {
+        "type": "self"
+      },
+      "last_finalization_error": null,
+      "latest_revision": null,
+      "lines": {
+        "data": [
+          {
+            "amount": 0,
+            "currency": "usd",
+            "description": "Free trial for 1 \u00d7 Cadence Family",
+            "discount_amounts": [],
+            "discountable": true,
+            "discounts": [],
+            "id": "il_1UqMnHBzRqgPm2gL7Kb1s5RH",
+            "invoice": "in_1UqMnIBzRqgPm2gLUQ3PaMwD",
+            "livemode": false,
+            "metadata": {
+              "referral_code": "SARAH"
+            },
+            "object": "line_item",
+            "parent": {
+              "invoice_item_details": null,
+              "subscription_item_details": {
+                "invoice_item": null,
+                "proration": false,
+                "proration_details": {
+                  "credited_items": null
+                },
+                "subscription": "sub_1UqMnIBzRqgPm2gL2Bg9myZI",
+                "subscription_item": "si_Vs714SsmT3VVof"
+              },
+              "type": "subscription_item_details"
+            },
+            "period": {
+              "end": 1800752139,
+              "start": 1798160139
+            },
+            "pretax_credit_amounts": [],
+            "pricing": {
+              "price_details": {
+                "price": "price_1UqMnHBzRqgPm2gLlC2Tn7Oh",
+                "product": "prod_Vs71Dpqq0Hu8v1"
+              },
+              "type": "price_details",
+              "unit_amount_decimal": "0"
+            },
+            "quantity": 1,
+            "quantity_decimal": "1",
+            "subtotal": 0,
+            "taxes": []
+          }
+        ],
+        "has_more": false,
+        "object": "list",
+        "total_count": 1,
+        "url": "/v1/invoices/in_1UqMnIBzRqgPm2gLUQ3PaMwD/lines"
+      },
+      "livemode": false,
+      "metadata": {},
+      "next_payment_attempt": null,
+      "number": "OSDVPYI2-0001",
+      "object": "invoice",
+      "on_behalf_of": null,
+      "parent": {
+        "quote_details": null,
+        "subscription_details": {
+          "metadata": {
+            "referral_code": "SARAH"
+          },
+          "subscription": "sub_1UqMnIBzRqgPm2gL2Bg9myZI"
+        },
+        "type": "subscription_details"
+      },
+      "payment_settings": {
+        "default_mandate": null,
+        "payment_method_options": null,
+        "payment_method_types": null
+      },
+      "period_end": 1798160139,
+      "period_start": 1798160139,
+      "post_payment_credit_notes_amount": 0,
+      "pre_payment_credit_notes_amount": 0,
+      "receipt_number": null,
+      "rendering": null,
+      "shipping_cost": null,
+      "shipping_details": null,
+      "starting_balance": 0,
+      "statement_descriptor": null,
+      "status": "paid",
+      "status_transitions": {
+        "finalized_at": 1798160140,
+        "marked_uncollectible_at": null,
+        "paid_at": 1798160139,
+        "voided_at": null
+      },
+      "subtotal": 0,
+      "subtotal_excluding_tax": 0,
+      "test_clock": null,
+      "total": 0,
+      "total_discount_amounts": [],
+      "total_excluding_tax": 0,
+      "total_pretax_credit_amounts": [],
+      "total_taxes": [],
+      "webhooks_delivered_at": 1798160140
+    }
+  },
+  "id": "evt_1UqMnJBzRqgPm2gLtpRH5q3q",
+  "livemode": false,
+  "object": "event",
+  "pending_webhooks": 0,
+  "request": {
+    "id": "req_YrRHhHfSXM8yZB",
+    "idempotency_key": "11d1d592-8c81-4f15-9383-c78d9959ee70"
+  },
+  "type": "invoice.paid"
+}

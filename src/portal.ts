@@ -42,6 +42,7 @@ import {
   payoutsFor,
   productSummaries,
   referralDetail,
+  referralLink,
   referralsFor,
   revokeAccess,
   sendLoginLink,
@@ -441,10 +442,7 @@ async function linksPage(env: Env, partner: SessionPartner): Promise<Response> {
     )
   const products = offeredProducts().map(([, p]) => p)
   const sections = products.map((product, i) => {
-    // Use searchParams: the product URL may already have a query or a fragment.
-    const url = new URL(product.url)
-    url.searchParams.set("ref", code)
-    const link = url.href
+    const link = referralLink(product, code)
     const blurb = `${product.blurb} ${link}`.trim()
     const samples = (product.samples ?? []).map((sample, n) => {
       const id = `sample-${i}-${n}`
@@ -566,6 +564,15 @@ const ADJUSTMENT_NOTES: Record<string, string> = {
 async function referralPage(env: Env, partner: SessionPartner, id: string): Promise<Response> {
   const r = await referralDetail(env, partner.id, id)
   if (!r) return new Response("Not found", { status: 404 })
+  return render(
+    "Commission",
+    `${referralView(r)}
+<p class="muted">We never show who the customer was. <a href="/portal/referrals">All referrals</a></p>`,
+  )
+}
+
+/** What the page says of the commission. The admin's Test page shows it too, for a commission no partner has. */
+export function referralView(r: ReferralDetail): string {
   const cash = (cents: number) => money(cents, r.currency)
   const live = (row: Referral) => (row.state === "reversed" ? 0 : row.amount_cents)
   // A sale not yet paid out is reduced in place; one already paid out keeps its amount and gains rows.
@@ -607,16 +614,12 @@ async function referralPage(env: Env, partner: SessionPartner, id: string): Prom
       `<strong>${cash(r.adjustments.reduce((sum, a) => sum + live(a), live(r)))}</strong>`,
     ],
   ]
-  return render(
-    "Commission",
-    `<h1>Commission <span class="muted">of ${esc(day(r.paid_at))}</span></h1>
+  return `<h1>Commission <span class="muted">of ${esc(day(r.paid_at))}</span></h1>
 <p>${esc(productName(r.product))} · ${esc(r.plan)}</p>
 ${table(["", ""], rows, [1])}
 ${r.invoice ? `<p class="muted">The commission is worked out and rounded once, on the whole invoice, then divided between its payments by how much each one paid. The shares add up to it exactly, so one share can differ slightly from your rate applied to that payment alone. Each payment has its own row under Referrals.</p>` : ""}
 <p>${outcome(r)}</p>
-${r.window_months === null ? "" : `<p class="muted">Recorded under terms that pay on a customer's payments for ${r.window_months === 1 ? "a month" : `${r.window_months} months`} from their first.</p>`}
-<p class="muted">We never show who the customer was. <a href="/portal/referrals">All referrals</a></p>`,
-  )
+${r.window_months === null ? "" : `<p class="muted">Recorded under terms that pay on a customer's payments for ${r.window_months === 1 ? "a month" : `${r.window_months} months`} from their first.</p>`}`
 }
 
 async function payoutsPage(env: Env, partner: SessionPartner): Promise<Response> {

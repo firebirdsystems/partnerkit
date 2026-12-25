@@ -12,10 +12,11 @@ import { describe, expect, it } from "vitest"
  */
 const RELEASED: Record<string, string> = {
   "0001_init.sql": "2a1be98f0a1027a8bc164b17188e57b20195cbf0644272aa50769a856c6ff8ef",
-  // Not released yet: it can still change, and this hash with it, until it is.
   "0002_grants.sql": "d0399a9744685dfc865e38c043deaf3593d982ebd939d3bcb58f540516b368f1",
   "0003_promotion_codes.sql": "7819576c93db48dfe5ef346759a6732c419ac8d565c1c046f8cf05604b2cf2ec",
   "0004_owner_summary.sql": "673c4df4e1d8da9e946de38b6d8c145246de714504bcc40e22de9a91e022588b",
+  // Not released yet: it can still change, and this hash with it, until it is.
+  "0005_test_referrals.sql": "eaac06f1847dfe6def17271da9bf9284a4a4d92b9092f0e4afb9192d8c2620b7",
 }
 const DIR = path.resolve(import.meta.dirname, "../schema")
 const names = () =>

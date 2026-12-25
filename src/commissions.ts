@@ -3,7 +3,7 @@
  * the daily sweep, and payouts.
  */
 
-import { productConfig, productIds, program } from "./config"
+import { productConfig, productIds, program, type ProductConfig } from "./config"
 import { isUniqueViolation, type D1Database, type D1PreparedStatement, type D1Result } from "./d1"
 import type { Env, Product } from "./env"
 import { currencyDigits } from "./money"
@@ -155,6 +155,10 @@ export async function isActivePartnerCode(env: Env, code: string, current = fals
   return owner?.status === "active" && !(current && owner.disabled_at !== null)
 }
 
+/** Whether a code is or was a partner's, whatever has become of them. */
+export const isPartnerCode = async (env: Env, code: string): Promise<boolean> =>
+  (await env.DB!.prepare("SELECT 1 FROM codes WHERE code = ?").bind(code).first()) !== null
+
 /** How a sale found its partner: the partner's code, and the promotion code typed if that is what named them. */
 export interface Credit {
   code: string
@@ -277,6 +281,37 @@ function split(cents: number, weights: number[]): number[] {
   })
 }
 
+/** What a sale earns, before anyone is credited: one part for each payment that settled it. */
+export interface Worth {
+  rateBps: number
+  payableAt: string
+  parts: { payment: Payment; basisCents: number; earnedCents: number }[]
+}
+
+/**
+ * Works out a sale's commission and stores nothing. Asks Stripe for the payments if the event didn't
+ * name them. A test referral goes through this too (rehearse in stripe.ts), so what it shows is what a
+ * real sale would earn.
+ */
+export async function worthOf(sale: Sale, terms: ProductConfig["terms"], ownRateBps: number | null): Promise<Worth> {
+  const payments = (await sale.findPayments?.()) ?? [
+    { paymentIntent: sale.paymentIntent, chargeId: sale.chargeId, amount: sale.chargedCents },
+  ]
+  // In a fixed order, so two deliveries at once give each payment the same id.
+  const order = (p: Payment) => p.paymentIntent ?? p.chargeId ?? ""
+  payments.sort((a, b) => (order(a) < order(b) ? -1 : order(a) > order(b) ? 1 : 0))
+
+  const rateBps = ownRateBps ?? terms.rateBps
+  const weights = payments.map((p) => p.amount)
+  const bases = split(sale.basisCents, weights)
+  const earnings = split(commissionOn(sale.basisCents, rateBps), weights)
+  return {
+    rateBps,
+    payableAt: new Date(new Date(sale.paidAt).getTime() + terms.holdDays * DAY_MS).toISOString(),
+    parts: payments.map((payment, i) => ({ payment, basisCents: bases[i], earnedCents: earnings[i] })),
+  }
+}
+
 /**
  * Records a sale as one commission per payment. Nearly every sale has one. An
  * invoice settled by several gets a row for each, with its share of the sale,
@@ -357,12 +392,7 @@ async function saveSale(env: Env, sale: Sale): Promise<SaleOutcome> {
     return "outside_window"
   }
 
-  const payments = (await sale.findPayments?.()) ?? [
-    { paymentIntent: sale.paymentIntent, chargeId: sale.chargeId, amount: sale.chargedCents },
-  ]
-  // In a fixed order, so two deliveries at once give each payment the same id.
-  const order = (p: Payment) => p.paymentIntent ?? p.chargeId ?? ""
-  payments.sort((a, b) => (order(a) < order(b) ? -1 : order(a) > order(b) ? 1 : 0))
+  const { rateBps, payableAt, parts } = await worthOf(sale, terms, owner.own_rate_bps)
 
   const email = sale.customerEmail ? foldEmail(sale.customerEmail) : null
   const selfReferral =
@@ -370,15 +400,10 @@ async function saveSale(env: Env, sale: Sale): Promise<SaleOutcome> {
     (email === foldEmail(owner.email) || (owner.paypal_email !== null && email === foldEmail(owner.paypal_email)))
   const [state, reason] = selfReferral ? ["reversed", "self_referral"] : ["held", null]
 
-  const rateBps = owner.own_rate_bps ?? terms.rateBps
-  const weights = payments.map((p) => p.amount)
-  const bases = split(sale.basisCents, weights)
-  const earnings = split(commissionOn(sale.basisCents, rateBps), weights)
-  const payableAt = new Date(new Date(sale.paidAt).getTime() + terms.holdDays * DAY_MS).toISOString()
   const stamp = now()
   // Reconciled in the same transaction, in case a refund or dispute arrived before the sale.
   const [insert] = await db.batch([
-    ...payments.map((payment, i) =>
+    ...parts.map(({ payment, basisCents, earnedCents }, i) =>
       db
         .prepare(
           `INSERT INTO commissions (id, product, partner_id, code, plan, customer_ref, charge_id, payment_intent,
@@ -396,12 +421,12 @@ async function saveSale(env: Env, sale: Sale): Promise<SaleOutcome> {
           sale.customerRef,
           payment.chargeId,
           payment.paymentIntent,
-          payment.amount || (payments.length === 1 ? sale.chargedCents : null),
-          bases[i],
+          payment.amount || (parts.length === 1 ? sale.chargedCents : null),
+          basisCents,
           rateBps,
           sale.currency,
-          earnings[i],
-          earnings[i],
+          earnedCents,
+          earnedCents,
           sale.paidAt,
           sale.windowAt,
           terms.months,
@@ -413,7 +438,7 @@ async function saveSale(env: Env, sale: Sale): Promise<SaleOutcome> {
           sale.promotionCode ?? null,
         ),
     ),
-    ...payments.flatMap((p) => reconcileStatements(db, p.chargeId, p.paymentIntent)),
+    ...parts.flatMap(({ payment }) => reconcileStatements(db, payment.chargeId, payment.paymentIntent)),
   ])
 
   await closeWindow(db, sale)

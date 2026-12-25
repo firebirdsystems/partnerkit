@@ -72,12 +72,16 @@ sets a cookie, and that whether to ask visitors first is their decision.
 - **The site**: a page opened with `?ref=<a real partner's code>` sets the
   cookie, and the subscription or session then made in Stripe has
   `referral_code` in its metadata (a Payment Link has `client_reference_id`).
-- **The whole path**: a test-mode purchase through a partner's link shows a
-  commission in admin. Until you have seen that, don't say it works.
+- **The whole path**: the admin's Test page, for each product ("Testing a
+  referral" in the README). The person starts the test and buys, since both
+  need their sign-ins; the page says what to fix. Until it says "It works",
+  don't say so. "Tracking works" means the commission is still untested.
 
-Do the test purchase on a staging deploy with a database of its own, so test
-sales stay out of the real ledger. Stripe's test mode has its own webhook
-endpoints, signing secrets and keys.
+On production the test takes a live purchase, free or refunded afterwards.
+Ask before suggesting one that costs money. For purchases in Stripe's test
+mode, use a staging deploy with a database of its own and
+`ALLOW_TEST_EVENTS`: test mode has its own webhook endpoints, signing secrets
+and keys.
 
 ## Don't
 

@@ -387,6 +387,13 @@ export async function referralDetail(env: Env, partnerId: number, id: string): P
   return { ...row, invoice: invoice.payments > 1 ? invoice : null, adjustments: adjustments as Referral[] }
 }
 
+/** A product's link for a code. By searchParams: the product's URL may already have a query or a fragment. */
+export function referralLink(product: ProductConfig, code: string): string {
+  const url = new URL(product.url)
+  url.searchParams.set("ref", code)
+  return url.href
+}
+
 /** The partner's live code. The codes_one_live_per_partner index allows only one. */
 export async function liveCode(env: Env, partnerId: number): Promise<string | null> {
   const row = await env

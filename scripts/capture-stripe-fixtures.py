@@ -11,6 +11,12 @@ still read the new shapes.
 
     stripe login                   # once, choosing the sandbox
     python3 scripts/capture-stripe-fixtures.py
+    python3 scripts/capture-stripe-fixtures.py --free    # only the two sales for nothing, below
+
+With --free it saves the events of a subscription that starts with a free
+trial and of a one-time checkout with 100% off: what a test referral that
+costs nothing rests on. The checkout has to be finished by hand, on a page it
+prints the address of.
 
 Fixtures contain only Stripe test data (family@example.com, test cards). URLs
 that carry tokens (hosted invoices, receipts) are blanked.
@@ -49,11 +55,13 @@ def wait_for_event(type_: str, object_id: str, status: str | None = None, timeou
 
 
 def scrub(value):
-    """Blanks URLs, which carry tokens (hosted invoice pages, receipts)."""
+    """Blanks URLs, which carry tokens (hosted invoice pages, receipts), and the Stripe account's id."""
     if isinstance(value, dict):
         return {k: ("https://redacted.example/" if isinstance(v, str) and v.startswith("https://") else scrub(v)) for k, v in value.items()}
     if isinstance(value, list):
         return [scrub(v) for v in value]
+    if isinstance(value, str) and value.startswith("acct_"):
+        return "acct_1EXAMPLEtestACCT0"
     return value
 
 
@@ -63,10 +71,36 @@ def save(name: str, obj: dict) -> None:
     print(f"  {name}.json")
 
 
+def capture_free() -> None:
+    print("A subscription that starts with a free trial")
+    customer = stripe("customers", "create", "-d", "email=family@example.com", "-d", "description=partners fixture capture",
+                      "-d", "payment_method=pm_card_visa", "-d", "invoice_settings[default_payment_method]=pm_card_visa")
+    price = stripe("prices", "create", "-d", "unit_amount=1000", "-d", "currency=usd", "-d", "recurring[interval]=month",
+                   "-d", "product_data[name]=Cadence Family")
+    sub = stripe("subscriptions", "create", "-d", f"customer={customer['id']}", "-d", f"items[0][price]={price['id']}",
+                 "-d", "trial_period_days=30", "-d", "metadata[referral_code]=SARAH")
+    try:
+        save("invoice.paid.trial", wait_for_event("invoice.paid", sub["latest_invoice"]))
+    finally:
+        subprocess.run(["stripe", "subscriptions", "cancel", sub["id"], "--confirm"], capture_output=True, text=True)
+
+    print("A one-time checkout with 100% off")
+    coupon = stripe("coupons", "create", "-d", "percent_off=100", "-d", "duration=once")
+    session = stripe("checkout", "sessions", "create", "-d", "mode=payment", "-d", "client_reference_id=SARAH",
+                     "-d", "line_items[0][quantity]=1", "-d", "line_items[0][price_data][currency]=usd",
+                     "-d", "line_items[0][price_data][unit_amount]=4000",
+                     "-d", "line_items[0][price_data][product_data][name]=Harbor license",
+                     "-d", f"discounts[0][coupon]={coupon['id']}", "-d", "success_url=https://example.com/")
+    print(f"  Open this and finish the checkout, as family@example.com, within 10 minutes:\n  {session['url']}")
+    save("checkout.session.completed.free", wait_for_event("checkout.session.completed", session["id"], timeout=600))
+
+
 def main() -> None:
     account = stripe("events", "list", "--limit", "1")
     if account["data"] and account["data"][0]["livemode"]:
         sys.exit("The Stripe CLI is in live mode; sign in to a sandbox or test mode.")
+    if "--free" in sys.argv[1:]:
+        return capture_free()
 
     print("Cadence: a subscription carrying a referral code")
     customer = stripe("customers", "create", "-d", "email=family@example.com", "-d", "description=partners fixture capture",

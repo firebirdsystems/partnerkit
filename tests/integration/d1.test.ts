@@ -39,6 +39,8 @@ describe("the schema on D1", () => {
       "refund_failures",
       "sessions",
       "settings",
+      "test_events",
+      "test_runs",
       "unrecorded",
       "unrecorded_told",
     ])

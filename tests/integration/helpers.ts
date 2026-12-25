@@ -24,6 +24,8 @@ export async function deliver(product: "cadence" | "harbor", event: object) {
 export async function resetDb() {
   const tables = [
     "events",
+    "test_events",
+    "test_runs",
     "heartbeats",
     "grants",
     "grant_requests",

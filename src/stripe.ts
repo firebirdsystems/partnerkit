@@ -13,12 +13,16 @@
  *
  * A product with promotionCodes also credits a sale by the promotion code the
  * customer paid with: see promotionPartner.
+ *
+ * What arrives while the owner is testing a referral is noted for the admin's
+ * Test page, and a sale with the test's code goes to rehearse, not the ledger.
  */
 
 import {
   chargeAmountKnown,
   disputeTakes,
   isActivePartnerCode,
+  isPartnerCode,
   dropPromotionCredit,
   clearUnrecorded,
   keepPromotionCredit,
@@ -29,17 +33,34 @@ import {
   samePartner,
   unclearRefundTotals,
   updateCharge,
+  worthOf,
   type ChargeUpdate,
   type Credit,
   type Payment,
   type Sale,
 } from "./commissions"
-import { isProduct, productConfig, secretName, type Product } from "./config"
+import { isProduct, productConfig, secretName, type Product, type ProductConfig } from "./config"
 import { normalizeCode } from "./codes"
 import type { Env } from "./env"
 import { json, readCapped } from "./http"
 import { now } from "./time"
 import { webhookHeard } from "./program-info"
+import {
+  badSignature,
+  eventHeard,
+  isOpen,
+  keepTestPromotion,
+  saleElsewhere,
+  saleSeen,
+  SALE_EVENTS,
+  testPromotion,
+  testRun,
+  uncodedSale,
+  type PromotionCredit,
+  type TestRun,
+  type Uncoded,
+  type WorkedOut,
+} from "./test-referral"
 
 interface StripeEvent {
   id: string
@@ -51,6 +72,7 @@ interface StripeEvent {
 }
 
 const SIGNATURE_TOLERANCE_SECONDS = 300
+const STRIPE_SIGNATURE = /^t=\d+,(?:v\d=[0-9a-f]{64},?)+$/
 const MAX_WEBHOOK_BYTES = 512 * 1024
 const STRIPE_TIMEOUT_MS = 10_000
 
@@ -118,6 +140,8 @@ export async function handleWebhook(req: Request, env: Env, product: Product): P
     return json({ error: "Payload too large." }, 413)
   }
   if (!(await verifyStripeSignature(payload, req.headers.get("Stripe-Signature"), secret))) {
+    // Without one of Stripe's shape it isn't Stripe, so it says nothing about the secret and costs no query.
+    if (STRIPE_SIGNATURE.test(req.headers.get("Stripe-Signature") ?? "")) await badSignature(env, product)
     return json({ error: "Invalid signature." }, 400)
   }
 
@@ -130,7 +154,9 @@ export async function handleWebhook(req: Request, env: Env, product: Product): P
   // For the public status: the endpoint and its secret work, whatever the event.
   await webhookHeard(env, product)
   // Acknowledge a test-mode event in production so Stripe stops retrying, but don't act on it.
-  if (!event.livemode && env.ALLOW_TEST_EVENTS !== "1") return json({ received: true, ignored: "test mode" })
+  const acted = event.livemode || env.ALLOW_TEST_EVENTS === "1"
+  await eventHeard(env, product, productConfig(product)?.sale, event.type, acted)
+  if (!acted) return json({ received: true, ignored: "test mode" })
 
   const seen = await env.DB.prepare("SELECT 1 FROM events WHERE account = ? AND id = ?").bind(product, event.id).first()
   if (seen) return json({ received: true, duplicate: true })
@@ -141,8 +167,10 @@ export async function handleWebhook(req: Request, env: Env, product: Product): P
   } catch (err) {
     // Stripe redelivers on a 5xx, with backoff, for up to three days.
     console.error(`[stripe:${product}] ${event.type} ${event.id} failed:`, (err as Error).message)
+    await noteUncoded(env, product, event, null)
     return json({ error: "Not handled; will retry." }, 500)
   }
+  await noteUncoded(env, product, event, outcome)
 
   // Ignored events aren't stored. If one was ignored because of a config
   // mistake (a subscription product set as one_time), resending it from Stripe
@@ -164,11 +192,15 @@ const OTHER_PRODUCT = "other product"
 /** A dispute was recorded, but how much of the charge it is for had to be guessed. */
 const AMOUNT_UNKNOWN = "charge amount unknown"
 
+/** The sale carried a test referral's code. */
+const TEST_REFERRAL = "test referral"
+
 /** Outcomes a resent event can improve on, so the event isn't marked as handled. All but AMOUNT_UNKNOWN wrote nothing. */
 const NOT_STORED = new Set([
   "ignored",
   OTHER_PRODUCT,
   AMOUNT_UNKNOWN,
+  TEST_REFERRAL,
   "no code",
   "unknown_code",
   "inactive_partner",
@@ -242,19 +274,159 @@ async function isOurSale(
   path: string | null,
   noteAs: string | null,
 ): Promise<boolean> {
-  let verdict = saleVerdict(env, product, referralProduct(metadata))
+  const verdict = await currentVerdict(env, product, metadata, path)
   if (verdict.take) return true
-  const mayAsk = productConfig(product)?.stripeAccount !== undefined || env[secretName("STRIPE_KEY", product)]
-  if (verdict.problem !== null && path && mayAsk) {
-    verdict = saleVerdict(env, product, referralProduct(await currentMetadata(env, product, path)))
-    if (verdict.take) return true
-  }
   if (verdict.problem !== null) {
     console.warn(`[stripe:${product}] ${what} was not recorded: it ${verdict.problem}`)
     await noteUnrecorded(env, product, noteAs, `it ${verdict.problem}`)
   }
   return false
 }
+
+/** saleVerdict on the event's metadata, then on what Stripe has now if the event's wouldn't do. */
+async function currentVerdict(env: Env, product: Product, metadata: unknown, path: string | null): Promise<Verdict> {
+  const verdict = saleVerdict(env, product, referralProduct(metadata))
+  if (verdict.take || verdict.problem === null || !path) return verdict
+  if (productConfig(product)?.stripeAccount === undefined && !env[secretName("STRIPE_KEY", product)]) return verdict
+  return saleVerdict(env, product, referralProduct(await currentMetadata(env, product, path)))
+}
+
+/**
+ * A sale with a test referral's code: does what a partner's sale would go through and notes what came
+ * of it, with nothing written to the ledger. `sale` is null when nothing was paid, as for a free trial,
+ * which still shows that the code arrived. `promotion` finds the partner's promotion code that a real sale
+ * would be credited by instead of the link. Throws where a real sale would, so Stripe sends it again.
+ */
+async function rehearse(
+  env: Env,
+  product: Product,
+  run: TestRun,
+  id: string,
+  at: number,
+  metadata: unknown,
+  path: string | null,
+  sale: (() => Sale) | null,
+  promotion: () => Promise<PromotionCredit | null>,
+): Promise<string> {
+  // A subscription bought in a test goes on renewing until it is cancelled.
+  if (!isOpen(run)) return TEST_REFERRAL
+  if (run.product !== product) {
+    await saleElsewhere(env, run, id, product, (await currentVerdict(env, product, metadata, path)).take)
+    return TEST_REFERRAL
+  }
+  try {
+    const verdict = await currentVerdict(env, product, metadata, path)
+    if (!verdict.take) {
+      const reason = verdict.problem ?? `is for product ${JSON.stringify(referralProduct(metadata))}`
+      await saleSeen(env, run, id, at, { state: "refused", reason: `it ${reason}` })
+      return TEST_REFERRAL
+    }
+    const credited = await promotion()
+    if (credited) {
+      await saleSeen(env, run, id, at, { state: "promotion", promotionCode: credited.promotionCode })
+    } else if (!sale) {
+      await saleSeen(env, run, id, at, { state: "free" })
+    } else {
+      const worked = await workOut(sale(), productConfig(product)!.terms)
+      await saleSeen(env, run, id, at, { state: "worked", worked })
+    }
+  } catch (err) {
+    await saleSeen(env, run, id, at, { state: "failed", reason: (err as Error).message })
+    throw err
+  }
+  return TEST_REFERRAL
+}
+
+async function workOut(sale: Sale, terms: ProductConfig["terms"]): Promise<WorkedOut> {
+  const { rateBps, payableAt, parts } = await worthOf(sale, terms, null)
+  return {
+    plan: sale.plan,
+    paid_at: sale.paidAt,
+    payable_at: payableAt,
+    currency: sale.currency,
+    rate_bps: rateBps,
+    window_months: terms.months,
+    basis_cents: sale.basisCents,
+    earned_cents: parts.reduce((sum, p) => sum + p.earnedCents, 0),
+    payments: parts.length,
+    first: { basis_cents: parts[0].basisCents, earned_cents: parts[0].earnedCents },
+  }
+}
+
+/** Outcomes that can leave a new sale without a partner: null is one that failed. OTHER_PRODUCT may be one that names none. */
+const UNCREDITED = new Set([null, "ignored", OTHER_PRODUCT, TEST_REFERRAL, "no code", "unknown_code"])
+
+/**
+ * Notes a new customer's sale that credited nobody and carries no partner's code, which is what the
+ * Test page shows when the checkout isn't passing the code on. A sale for nothing counts; a renewal,
+ * and a sale that names another product, don't. Nothing here may change what Stripe is answered.
+ */
+async function noteUncoded(env: Env, product: Product, event: StripeEvent, outcome: string | null): Promise<void> {
+  const sale = newSale(product, event)
+  if (!sale) return
+  try {
+    await uncodedSale(env, product, sale.id, await codeInstead(env, product, sale, outcome))
+  } catch (err) {
+    console.error("[test referral] not noted:", (err as Error).message)
+  }
+}
+
+/** What a new sale has where the test's code should be, or null if it is none of the test's business. */
+async function codeInstead(
+  env: Env,
+  product: Product,
+  { code, metadata, subscription }: NonNullable<ReturnType<typeof newSale>>,
+  outcome: string | null,
+): Promise<Uncoded | null> {
+  if (!UNCREDITED.has(outcome)) return null
+  const named = referralProduct(metadata)
+  if (named !== null && !saleVerdict(env, product, named).take) return null
+  // A first invoice for nothing records no sale, but keeps the partner its promotion code named.
+  if (subscription !== null && (await promotionCredit(env, product, subscription)) !== null) return null
+  if (code === null) return "none"
+  const test = await testRun(env, code)
+  if (test) return isOpen(test) ? null : "ended"
+  return (await isPartnerCode(env, code)) ? null : "other"
+}
+
+/** A new customer's sale in an event, whatever was paid, or null if there is none. */
+function newSale(product: Product, event: StripeEvent) {
+  const object = event.data.object
+  const id = str(object.id)
+  const sale = productConfig(product)?.sale
+  if (!id || !sale || !SALE_EVENTS[sale].includes(event.type)) return null
+  if (sale === "subscription") {
+    if (object.billing_reason !== "subscription_create") return null
+    const details = subscriptionDetails(object)
+    return {
+      id,
+      code: invoiceCode(object),
+      metadata: details?.metadata,
+      subscription: idOf(details?.subscription) ?? idOf(object.subscription),
+    }
+  }
+  // One paid by bank transfer, say, comes again once it is.
+  if (!isPurchase(object) || object.payment_status === "unpaid") return null
+  return { id, code: sessionCode(product, object).linked, metadata: object.metadata, subscription: null }
+}
+
+/** Where a subscription's metadata is on its invoice: see subscriptionInvoice. */
+const subscriptionDetails = (invoice: Record<string, unknown>) =>
+  obj(obj(invoice.parent)?.subscription_details) ?? obj(invoice.subscription_details)
+
+const invoiceCode = (invoice: Record<string, unknown>) =>
+  normalizeCode(obj(subscriptionDetails(invoice)?.metadata)?.referral_code)
+
+/** The code on a Checkout Session; `stamped` only if it is in the metadata. */
+function sessionCode(product: Product, session: Record<string, unknown>) {
+  const stamped = normalizeCode(obj(session.metadata)?.referral_code)
+  const linked =
+    stamped ?? (productConfig(product)?.codeIn === "metadata" ? null : normalizeCode(session.client_reference_id))
+  return { stamped, linked }
+}
+
+/** Not a session that starts a subscription or only saves a card. */
+const isPurchase = (session: Record<string, unknown>) => session.mode !== "subscription" && session.mode !== "setup"
 
 /** Reads the current metadata of a subscription or Checkout Session from Stripe. */
 async function currentMetadata(env: Env, product: Product, path: string): Promise<unknown> {
@@ -565,23 +737,10 @@ async function subscriptionInvoice(
   // This delivery decides afresh whether the sale is listed as not recorded.
   await clearUnrecorded(env, id, product)
 
-  // The line the payment is for gives the plan name and period. It isn't
-  // always the first: a mid-cycle plan change can put a proration credit for
-  // the old plan first, and a first invoice a one-off item such as a setup fee.
-  const lines = ((obj(invoice.lines)?.data as unknown[] | undefined) ?? []).map(obj)
-  const charged = lines.filter((l) => (num(l?.amount) ?? 0) > 0)
-  const line =
-    charged.find((l) => !isProration(l) && isSubscriptionLine(l)) ??
-    charged.find((l) => !isProration(l)) ??
-    charged[0] ??
-    lines[0] ??
-    null
-  const paidAtUnix = num(obj(invoice.status_transitions)?.paid_at) ?? event.created
-  const windowAt = unixToIso(num(obj(line?.period)?.start) ?? paidAtUnix)
-
-  const details = obj(obj(invoice.parent)?.subscription_details) ?? obj(invoice.subscription_details)
+  const details = subscriptionDetails(invoice)
   const subscription = idOf(details?.subscription) ?? idOf(invoice.subscription)
-  const linked = normalizeCode(obj(details?.metadata)?.referral_code)
+  const subscriptionPath = subscription && `subscriptions/${encodeURIComponent(subscription)}`
+  const linked = invoiceCode(invoice)
   // A promotion code counts on the invoice that starts a subscription, and on no other: one added to a
   // running subscription would hand a partner a customer the company already had. An invoice of no
   // subscription (a one-time sale's, or one sent by hand) is no sale of this product.
@@ -590,6 +749,21 @@ async function subscriptionInvoice(
     subscription !== null &&
     invoice.billing_reason === "subscription_create" &&
     invoiceDiscounts(invoice).length > 0
+  const test = linked ? await testRun(env, linked) : null
+  if (test) {
+    const credit = { code: test.code, promotionCode: null }
+    const sale = paid > 0 ? () => invoiceSale(env, product, invoice, event, { id, paid, credit }) : null
+    // As below: the first invoice decides, for the later ones too.
+    const promotion = async () => {
+      if (!productConfig(product)?.promotionCodes || !subscription) return null
+      const kept = await testPromotion(env, test, subscription)
+      if (!discounted) return kept
+      const typed = await promotionPartner(env, product, await invoicePromotions(env, product, invoice, id), kept?.code)
+      await keepTestPromotion(env, test, subscription, typed)
+      return typed
+    }
+    return rehearse(env, product, test, id, event.created, details?.metadata, subscriptionPath, sale, promotion)
+  }
   // An invoice for nothing earns nothing, but a first month free is where a promotion code is typed.
   if (paid <= 0 && !discounted) return "ignored"
   const kept =
@@ -602,7 +776,7 @@ async function subscriptionInvoice(
       product,
       details?.metadata,
       `invoice ${id}`,
-      subscription && `subscriptions/${encodeURIComponent(subscription)}`,
+      subscriptionPath,
       linked && paid > 0 ? id : null,
     ))
   )
@@ -623,6 +797,30 @@ async function subscriptionInvoice(
   if (paid <= 0) return "ignored"
   credit ??= linked ? { code: linked, promotionCode: null } : null
   if (!credit) return "no code"
+  return recordSale(env, invoiceSale(env, product, invoice, event, { id, paid, credit }))
+}
+
+/** An invoice as a sale credited to `credit`. */
+function invoiceSale(
+  env: Env,
+  product: Product,
+  invoice: Record<string, unknown>,
+  event: StripeEvent,
+  { id, paid, credit }: { id: string; paid: number; credit: Credit },
+): Sale {
+  // The line the payment is for gives the plan name and period. It isn't
+  // always the first: a mid-cycle plan change can put a proration credit for
+  // the old plan first, and a first invoice a one-off item such as a setup fee.
+  const lines = ((obj(invoice.lines)?.data as unknown[] | undefined) ?? []).map(obj)
+  const charged = lines.filter((l) => (num(l?.amount) ?? 0) > 0)
+  const line =
+    charged.find((l) => !isProration(l) && isSubscriptionLine(l)) ??
+    charged.find((l) => !isProration(l)) ??
+    charged[0] ??
+    lines[0] ??
+    null
+  const paidAtUnix = num(obj(invoice.status_transitions)?.paid_at) ?? event.created
+  const windowAt = unixToIso(num(obj(line?.period)?.start) ?? paidAtUnix)
 
   const excludingTax = num(invoice.total_excluding_tax)
   if (excludingTax === null) throw new Error(`invoice ${id} has no total_excluding_tax`)
@@ -642,7 +840,7 @@ async function subscriptionInvoice(
       ? () => invoicePayments(env, product, id)
       : undefined
 
-  const sale: Sale = {
+  return {
     id,
     product,
     ...credit,
@@ -658,7 +856,6 @@ async function subscriptionInvoice(
     windowAt,
     customerEmail: str(invoice.customer_email),
   }
-  return recordSale(env, sale)
 }
 
 /** Not a one-off item. `type` before API version 2025-03-31, parent.type since. */
@@ -725,18 +922,29 @@ async function checkoutSession(
   session: Record<string, unknown>,
   event: StripeEvent,
 ): Promise<string> {
-  if (session.payment_status !== "paid") return "ignored"
+  const { linked } = sessionCode(product, session)
+  const test = linked && isPurchase(session) ? await testRun(env, linked) : null
+  if (session.payment_status !== "paid" && !(test && session.payment_status === "no_payment_required")) return "ignored"
   const paymentIntent = idOf(session.payment_intent)
   const total = num(session.amount_total)
-  if (!paymentIntent || total === null || total <= 0) return "ignored"
-  // This delivery decides afresh whether the sale is listed as not recorded.
-  await clearUnrecorded(env, paymentIntent, product)
-  const stamped = normalizeCode(obj(session.metadata)?.referral_code)
-  const linked =
-    stamped ?? (productConfig(product)?.codeIn === "metadata" ? null : normalizeCode(session.client_reference_id))
-  const discounted = productConfig(product)?.promotionCodes === true && sessionDiscounted(session)
-  if (!linked && !discounted) return "no code"
   const sessionId = str(session.id)
+  const sessionPath = sessionId && `checkout/sessions/${encodeURIComponent(sessionId)}`
+  const paid = paymentIntent !== null && total !== null && total > 0 ? { paymentIntent, total } : null
+  const discounted = productConfig(product)?.promotionCodes === true && sessionDiscounted(session)
+  const typedCode = async () =>
+    discounted ? promotionPartner(env, product, await sessionPromotions(env, product, session)) : null
+  if (test) {
+    const id = paymentIntent ?? sessionId ?? ""
+    const credit = { code: test.code, promotionCode: null }
+    const sale = paid && (() => sessionSale(product, session, event, { ...paid, credit }))
+    // One for nothing credits nobody, whatever was typed, so as with a real one the code isn't read.
+    const promotion = async () => (paid ? typedCode() : null)
+    return rehearse(env, product, test, id, event.created, session.metadata, sessionPath, sale, promotion)
+  }
+  if (!paid) return "ignored"
+  // This delivery decides afresh whether the sale is listed as not recorded.
+  await clearUnrecorded(env, paid.paymentIntent, product)
+  if (!linked && !discounted) return "no code"
   // Before anything is read from Stripe: on a shared account the sale may be another product's.
   if (
     !(await isOurSale(
@@ -744,22 +952,29 @@ async function checkoutSession(
       product,
       session.metadata,
       `checkout session ${sessionId ?? "(no id)"}`,
-      sessionId && `checkout/sessions/${encodeURIComponent(sessionId)}`,
-      linked ? paymentIntent : null,
+      sessionPath,
+      linked ? paid.paymentIntent : null,
     ))
   )
     return OTHER_PRODUCT
-  const credit: Credit | null =
-    (discounted ? await promotionPartner(env, product, await sessionPromotions(env, product, session)) : null) ??
-    (linked ? { code: linked, promotionCode: null } : null)
+  const credit: Credit | null = (await typedCode()) ?? (linked ? { code: linked, promotionCode: null } : null)
   if (!credit) return "no code"
+  return recordSale(env, sessionSale(product, session, event, { ...paid, credit }))
+}
 
+/** A Checkout Session as a sale credited to `credit`. */
+function sessionSale(
+  product: Product,
+  session: Record<string, unknown>,
+  event: StripeEvent,
+  { paymentIntent, total, credit }: { paymentIntent: string; total: number; credit: Credit },
+): Sale {
   const tax = num(obj(session.total_details)?.amount_tax) ?? 0
-  const sale: Sale = {
+  return {
     id: paymentIntent,
     product,
     ...credit,
-    codeFromReference: credit.promotionCode === null && !stamped,
+    codeFromReference: credit.promotionCode === null && !sessionCode(product, session).stamped,
     plan: capitalize(productConfig(product)?.item || "purchase"),
     customerRef: idOf(session.customer),
     chargeId: null,
@@ -771,5 +986,4 @@ async function checkoutSession(
     windowAt: unixToIso(event.created),
     customerEmail: str(obj(session.customer_details)?.email) ?? str(session.customer_email),
   }
-  return recordSale(env, sale)
 }

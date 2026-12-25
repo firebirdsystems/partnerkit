@@ -6,6 +6,8 @@
  *   GET  /admin/payouts                  Payable balances and the record-payout form
  *   GET  /admin/reversed                 Reversed rows and adjustments
  *   GET  /admin/unrecorded               Sales that named a partner or a product and weren't recorded
+ *   GET  /admin/test                     Test referrals: each product, and whether one has worked
+ *   GET  /admin/test/:product            A product's test, step by step (admin-test.ts)
  *   GET  /admin/year[?year=]             What each partner was paid in a calendar year
  *   GET  /admin/year.csv[?year=]         The same, as a file
  *   POST /admin/partners                 Add an active partner with a code
@@ -17,10 +19,13 @@
  *   POST /admin/partners/:id/rates       Per-product rates for this partner
  *   POST /admin/partners/:id/invite      Resend the welcome with a new 7-day sign-in link
  *   POST /admin/partners/:id/confirm-paypal  Lift the hold on a PayPal email changed in the portal
+ *   POST /admin/test/:product            Start a test, check the key and the link again, or end it
  *   POST /admin/payouts                  Record a PayPal payout already sent
  */
 
 import { accessEmail } from "./access"
+import { TEST_PATH, testAction, testPage, testsPage, untestedNotice } from "./admin-test"
+import { testRun } from "./test-referral"
 import { minimumPayout, recordPayout, type CommissionRow } from "./commissions"
 import { productIds, productName, program } from "./config"
 import { payoutEmail, sendEmail, welcomeEmail } from "./email"
@@ -52,6 +57,7 @@ const NAV: [string, string][] = [
   ["/admin/payouts", "Payouts"],
   ["/admin/reversed", "Reversed"],
   ["/admin/unrecorded", "Not recorded"],
+  ["/admin/test", "Test"],
   ["/admin/year", "By year"],
 ]
 
@@ -73,6 +79,14 @@ export async function handleAdmin(req: Request, env: Env): Promise<Response> {
     const flash = banner(req, url)
     await rememberOrigin(env, url.origin)
     if (path === "/admin/unrecorded") return unrecordedPage(env)
+    if (path === "/admin/test") return render("Test referrals", await testsPage(env))
+    const tested = TEST_PATH.exec(path)?.[1]
+    if (tested !== undefined) {
+      const body = await testPage(env, tested)
+      return body === null
+        ? new Response("Not found", { status: 404 })
+        : render(`Test ${productName(tested)}`, flash + body)
+    }
     if (path === "/admin/year") return yearPage(env, url.searchParams.get("year"))
     if (path === "/admin/year.csv") return yearCsv(env, url.searchParams.get("year"))
     if (path === "/admin") return overview(env, flash)
@@ -90,6 +104,8 @@ export async function handleAdmin(req: Request, env: Env): Promise<Response> {
 
     if (path === "/admin/partners") return addPartner(env, url.origin, field)
     if (path === "/admin/payouts") return payout(env, url.origin, field, admin)
+    const tested = TEST_PATH.exec(path)?.[1]
+    if (tested !== undefined) return testAction(env, tested, field("action"))
     const m = /^\/admin\/partners\/(\d+)\/(approve|decline|edit|code|status|rates|invite|confirm-paypal)$/.exec(path)
     if (m) return partnerAction(env, url.origin, Number(m[1]), m[2], field)
     return new Response("Not found", { status: 404 })
@@ -149,7 +165,7 @@ const applicationForms = (p: Application) => `${approveForm(p)}
 
 async function overview(env: Env, flash: string): Promise<Response> {
   const db = env.DB!
-  const [{ results: partners }, balances] = await Promise.all([
+  const [{ results: partners }, balances, untestedNote] = await Promise.all([
     db
       .prepare(
         `SELECT p.*, (SELECT code FROM codes WHERE partner_id = p.id AND disabled_at IS NULL) AS code, ${REQUESTED_CLASH}
@@ -157,6 +173,7 @@ async function overview(env: Env, flash: string): Promise<Response> {
       )
       .all<Application & { code: string | null }>(),
     balancesByPartner(env),
+    untestedNotice(env),
   ])
 
   const pending = partners.filter((p) => p.status === "pending")
@@ -181,7 +198,7 @@ async function overview(env: Env, flash: string): Promise<Response> {
 
   return render(
     "Partners",
-    `${flash}
+    `${flash}${untestedNote}
 <h1>Partners</h1>
 <h2>Applications</h2>
 ${table(["Name", "Email", "Applied", "Notes", ""], pendingRows)}
@@ -520,12 +537,16 @@ async function yearCsv(env: Env, asked: string | null): Promise<Response> {
 
 // ---- Actions ----
 
+/** A sale with such a code is taken for the test's, even after the test ends. */
+const TEST_CODE_HELP = "That code was made for a test referral, so it can't be a partner's. Choose another."
+
 async function addPartner(env: Env, origin: string, field: (k: string) => string): Promise<Response> {
   const fields = partnerFields(field)
   if (!fields) return back("/admin", "err", PARTNER_FIELDS_HELP)
   const { name, email, paypal } = fields
   const code = normalizeCode(field("code"))
   if (!code) return back("/admin", "err", CODE_HELP)
+  if (await testRun(env, code)) return back("/admin", "err", TEST_CODE_HELP)
   const db = env.DB!
   const stamp = now()
   let id: number
@@ -614,6 +635,7 @@ async function partnerAction(
         return back(here, "err", "Only a pending or declined application can be approved.")
       const code = normalizeCode(field("code"))
       if (!code) return back(here, "err", CODE_HELP)
+      if (await testRun(env, code)) return back(here, "err", TEST_CODE_HELP)
       let approved: number
       try {
         const [update] = await db.batch([
@@ -708,6 +730,7 @@ async function partnerAction(
       if (p.status !== "active") return back(here, "err", "Only an active partner can get a new code.")
       const code = normalizeCode(field("code"))
       if (!code) return back(here, "err", CODE_HELP)
+      if (await testRun(env, code)) return back(here, "err", TEST_CODE_HELP)
       try {
         await db.batch([
           db.prepare("UPDATE codes SET disabled_at = ? WHERE partner_id = ? AND disabled_at IS NULL").bind(stamp, id),

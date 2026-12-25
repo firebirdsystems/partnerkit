@@ -4,14 +4,17 @@
  * as JSON so both suites (Node and the Workers runtime) can load them.
  *
  * They belong together: the partial refund is of the invoice's payment, and
- * the full refund and its failure are of one payment.
+ * the full refund and its failure are of one payment. The two sales for
+ * nothing stand alone (--free).
  */
 import disputeCreated from "./charge.dispute.created.json"
 import refundFailed from "./charge.refund.updated.failed.json"
 import refundedFull from "./charge.refunded.full.json"
 import refundedPartial from "./charge.refunded.partial.json"
+import sessionFree from "./checkout.session.completed.free.json"
 import sessionCompleted from "./checkout.session.completed.json"
 import invoicePaid from "./invoice.paid.json"
+import invoiceTrial from "./invoice.paid.trial.json"
 import invoicePayments from "./invoice_payments.json"
 
 export interface Event {
@@ -35,4 +38,8 @@ export const fixtures = () => ({
   refundedFull: as(refundedFull),
   refundFailed: as(refundFailed),
   sessionCompleted: as(sessionCompleted),
+  /** The first invoice of a subscription that starts with a free trial. */
+  invoiceTrial: as(invoiceTrial),
+  /** A one-time checkout with 100% off: "paid", with no payment. */
+  sessionFree: as(sessionFree),
 })
