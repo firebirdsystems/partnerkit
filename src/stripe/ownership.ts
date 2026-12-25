@@ -12,13 +12,12 @@ export const referralProduct = (metadata: unknown) => str(obj(metadata)?.referra
 type Verdict = { take: true } | { take: false; problem: string | null }
 
 /**
- * Decides whether a sale belongs to this product. `named` is the product id
- * from the sale's metadata.referral_product, or null.
+ * Decides whether a sale belongs to this product. `named` is its metadata.referral_product, or
+ * null.
  *
- * A product with a stripeAccount takes only sales that name it. A product
- * without one takes every sale its endpoint receives, except one naming a
- * same-kind product that has a stripeAccount: that config is half set up, and
- * taking the sale would credit it to whichever endpoint received it first.
+ * A product with a stripeAccount takes only sales that name it. One without takes everything its
+ * endpoint receives, unless the sale names a same-kind product that has a stripeAccount: that
+ * config is half set up, and either endpoint could claim the sale.
  */
 export function saleVerdict(env: Env, product: Product, named: string | null): Verdict {
   const config = productConfig(product)
@@ -56,13 +55,9 @@ export function saleVerdict(env: Env, product: Product, named: string | null): V
 /**
  * Whether a sale is this product's. Logs a sale that no product would record.
  *
- * An event, even a resent one, carries the metadata from when it was created.
- * So before giving up on a sale, the metadata is re-read from Stripe (`path`
- * is the subscription or session) in case it was set or fixed since. A product
- * without a stripeAccount does this only if it has a key. `noteAs` is the id the
- * sale would be recorded under, for the admin's list of sales not recorded, or
- * null for a sale no link's code named: one that only carries a discount may be
- * nobody's, and what its promotion code is isn't read for another product's sale.
+ * Events carry the metadata from when they were created, so it is read again from Stripe (`path`)
+ * before giving up on a sale. `noteAs` is the id to list the sale under if it is refused, or null
+ * to leave it off the list, as for a sale that only carries a discount.
  */
 export async function isOurSale(
   env: Env,
@@ -81,7 +76,7 @@ export async function isOurSale(
   return false
 }
 
-/** saleVerdict on the event's metadata, then on what Stripe has now if the event's wouldn't do. */
+/** saleVerdict on the event's metadata, then on Stripe's current metadata if that is refused. */
 export async function currentVerdict(
   env: Env,
   product: Product,

@@ -14,11 +14,9 @@ import { rehearse } from "./rehearsal"
 const capitalize = (s: string) => s.charAt(0).toUpperCase() + s.slice(1)
 
 /**
- * A one-time sale. The partner's code arrives as metadata.referral_code, or as
- * client_reference_id unless codeIn is "metadata" (the site uses that field
- * itself). With promotionCodes, a partner's promotion code on the session
- * counts ahead of either. The basis is what the buyer paid less tax, after any
- * promotion code, so no commission is paid on a discount.
+ * A one-time sale. The partner's code is in metadata.referral_code, or client_reference_id unless
+ * codeIn is "metadata". With promotionCodes, a partner's promotion code takes priority. The
+ * commission is on what the buyer paid, after discounts and before tax.
  */
 export async function checkoutSession(
   env: Env,
@@ -41,7 +39,7 @@ export async function checkoutSession(
     const id = paymentIntent ?? sessionId ?? ""
     const credit = { code: test.code, promotionCode: null }
     const sale = paid && (() => sessionSale(product, session, event, { ...paid, credit }))
-    // One for nothing credits nobody, whatever was typed, so as with a real one the code isn't read.
+    // A free sale credits nobody, so don't look up the promotion code.
     const promotion = async () => (paid ? typedCode() : null)
     return rehearse(env, product, test, id, event.created, session.metadata, sessionPath, sale, promotion)
   }
@@ -49,7 +47,7 @@ export async function checkoutSession(
   // This delivery decides afresh whether the sale is listed as not recorded.
   await clearUnrecorded(env, paid.paymentIntent, product)
   if (!linked && !discounted) return "no code"
-  // Before anything is read from Stripe: on a shared account the sale may be another product's.
+  // Check this before reading from Stripe: on a shared account the sale may be another product's.
   if (
     !(await isOurSale(
       env,

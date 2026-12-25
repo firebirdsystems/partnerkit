@@ -64,7 +64,7 @@ interface YearRow {
   n: number
 }
 
-/** The years with a payout, newest first, and the one asked for: `asked` if it is a year, else the newest. */
+/** The years with a payout, newest first, and the one to show: `asked` if it is valid, else the newest. */
 async function payoutYear(env: Env, asked: string | null): Promise<{ years: string[]; year: string }> {
   const { results } = await env
     .DB!.prepare("SELECT DISTINCT substr(paid_at, 1, 4) AS year FROM payouts ORDER BY year DESC")
@@ -74,7 +74,7 @@ async function payoutYear(env: Env, asked: string | null): Promise<{ years: stri
   return { years, year }
 }
 
-/** What each partner was paid in a calendar year, by currency. A payout is in the year of its date in UTC. */
+/** What each partner was paid in a calendar year (UTC), by currency. */
 async function paidInYear(env: Env, year: string): Promise<YearRow[]> {
   const { results } = await env
     .DB!.prepare(

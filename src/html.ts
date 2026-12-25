@@ -97,14 +97,14 @@ ${opts.index ? "" : `<meta name="robots" content="noindex">`}<title>${esc(title)
       "Cache-Control": "no-store",
       "X-Frame-Options": "DENY",
       "Content-Security-Policy": `default-src 'none'; style-src 'unsafe-inline';${opts.script ? " script-src 'self';" : ""}${logo ? ` img-src ${logo.origin};` : ""} form-action 'self'; frame-ancestors 'none'; base-uri 'none'`,
-      // Not "no-referrer": that makes browsers send `Origin: null` on form
-      // POSTs, and the same-origin check would refuse every one.
+      // "no-referrer" would make browsers send `Origin: null` on form POSTs, which the origin check
+      // refuses.
       "Referrer-Policy": "same-origin",
     },
   })
 }
 
-/** Scrolls sideways when it is wider than the screen; tabindex lets the keyboard reach it to do so. */
+/** tabindex lets the keyboard scroll a table wider than the screen. */
 export function table(headers: string[], rows: string[][], numeric: number[] = []): string {
   if (rows.length === 0) return `<p class="muted">None.</p>`
   const cls = (i: number) => (numeric.includes(i) ? ' class="num"' : "")
@@ -140,9 +140,8 @@ export function stateLabel(c: { state: string; payable_at: string; reversed_reas
 }
 
 /**
- * The ?msg= / ?err= banner after a redirect, shown only for same-origin
- * navigations. Otherwise a link in an email or on another site could put a
- * made-up "Recorded $50.00" on a trusted page.
+ * The ?msg= / ?err= banner after a redirect. Only shown for same-origin navigation, or a link from
+ * elsewhere could put a fake "Recorded $50.00" on the page.
  */
 export function banner(req: Request, url: URL): string {
   if (req.headers.get("Sec-Fetch-Site") !== "same-origin") return ""

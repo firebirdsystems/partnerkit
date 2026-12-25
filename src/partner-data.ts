@@ -1,8 +1,7 @@
 /**
- * Partner queries shared by the portal, its CSV exports, the JSON feed and the
- * admin, plus login links and access revocation. What a partner sees of their
- * ledger is read here, so every surface shows the same fields and none shows a
- * customer: no customer ref, no Stripe ids, and a row is named by its random public_id.
+ * Partner queries shared by the portal, the feed and the admin, plus login links and access
+ * revocation. Partners never see customer refs or Stripe ids: a row is named by its random
+ * public_id.
  */
 
 import { sendEmail, type Message } from "./email"
@@ -28,9 +27,8 @@ export interface PartnerRow {
 }
 
 /**
- * SQL column `requested_clash` for a partners row aliased `p`. For an application
- * not approved (pending or declined): 'taken' if its requested code exists (live or retired), 'shared'
- * if another pending application asked for it too. NULL otherwise.
+ * SQL column for a partners row `p` that isn't approved: 'taken' if its requested code exists (live
+ * or retired), 'shared' if another pending application asked for it too, otherwise NULL.
  */
 export const REQUESTED_CLASH = `CASE WHEN p.approved_at IS NULL AND p.requested_code IS NOT NULL THEN
     CASE WHEN EXISTS (SELECT 1 FROM codes WHERE code = p.requested_code) THEN 'taken'
@@ -42,9 +40,8 @@ export const REQUESTED_CLASH = `CASE WHEN p.approved_at IS NULL AND p.requested_
 export type SessionPartner = Pick<PartnerRow, "id" | "name" | "email" | "paypal_email"> & { session: string }
 
 /**
- * SQL that is true while the session is unexpired and its partner active.
- * Each argument is a bind parameter, like "?2". Writes for a signed-in partner
- * include it, because the session can be revoked after the request was let in.
+ * SQL that is true while the session is live and its partner active. Arguments are bind parameters,
+ * like "?2". Writes include it because the session can be revoked mid-request.
  */
 export const liveSession = (hash: string, partnerId: string, at: string) =>
   `EXISTS (SELECT 1 FROM sessions ls JOIN partners lp ON lp.id = ls.partner_id
@@ -72,7 +69,7 @@ const termsOf = (id: Product, p: ProductConfig, own: Map<Product, number>): Term
   hold_days: p.terms.holdDays,
 })
 
-/** The partner's terms on each offered product: the config's, at their own rate where the admin set one. */
+/** The terms on each offered product, at the partner's own rate if they have one. */
 export async function termsFor(env: Env, partnerId: number): Promise<Terms[]> {
   const own = await ownRates(env, partnerId)
   return offeredProducts().map(([id, p]) => termsOf(id, p, own))
@@ -96,26 +93,20 @@ export interface ProductSummary {
   month: Totals
   held: number
   payable: number
-  /**
-   * The part of `earned` that came from renewals: a customer's payments after their first sale
-   * that wasn't reversed. The rest came from new customers. A refund counts with the payment it took from.
-   */
+  /** The part of `earned` from a customer's payments after their first sale that wasn't reversed. */
   renewals: { lifetime: number; month: number }
 }
 
 /**
- * SQL for the sale a commission row `c` belongs to. An adjustment belongs to the sale it adjusts, and
- * an invoice settled by several payments, which has a row for each (see recordSale), is one sale.
+ * SQL for the sale that commission row `c` belongs to. Adjustments and the several payments of one
+ * invoice all belong to one sale.
  */
 const saleOf = (c: string) => {
   const row = `coalesce(${c}.parent_id, ${c}.id)`
   return `CASE WHEN instr(${row}, ':pay:') > 0 THEN substr(${row}, 1, instr(${row}, ':pay:') - 1) ELSE ${row} END`
 }
 
-/**
- * Totals per product and currency: lifetime, since monthStart, and current
- * balances. Self-referrals are excluded; the referrals list still shows them, reversed.
- */
+/** Totals per product and currency. Self-referrals are left out; the referrals list still shows them. */
 export async function summaryFor(env: Env, partnerId: number, monthStart: string): Promise<ProductSummary[]> {
   const { results } = await env
     .DB!.prepare(
@@ -187,10 +178,9 @@ export async function summaryFor(env: Env, partnerId: number, monthStart: string
 const emptyTotals = (): Totals => ({ referrals: 0, paid_sales: 0, earned: 0, paid_out: 0 })
 
 /**
- * Each product's terms with its summary rows (one per currency), for the portal
- * overview and the feed summary. An offered product with no rows gets one row of
- * zeros in usd. An unlisted product, or one removed from the config, appears only
- * for a partner who has rows for it; a removed one has zero-rate terms.
+ * Each product's terms with its totals, one row per currency. An offered product with no sales gets
+ * a row of zeros in usd. Unlisted and removed products appear only if the partner has sales of
+ * them.
  */
 export async function productSummaries(
   env: Env,
@@ -259,7 +249,7 @@ interface ReferralQuery {
   /** Paid on or after `from` and before `to` (ISO instants). */
   from?: string
   to?: string
-  /** Changed at or after this instant, for incremental pulls. Inclusive, so a row written in the same millisecond isn't missed. */
+  /** Changed at or after this instant. Inclusive, so a row written in the same millisecond isn't missed. */
   since?: string
   payoutId?: string
   /** Keyset cursor: rows older than this one. */
@@ -336,8 +326,8 @@ export interface ReferralDetail extends Referral {
   /** The commission as first recorded: the rate's share of the basis, or see `invoice`. */
   earned_cents: number
   /**
-   * The whole invoice, when several payments settled it and this sale is one of them; otherwise null.
-   * The rate is applied, and rounded, once on the whole, and the payments share the result.
+   * The whole invoice, when this sale is one of several payments for it. The rate is applied and
+   * rounded once, on the whole.
    */
   invoice: { payments: number; basis_cents: number; earned_cents: number } | null
   /** The window, in months, the sale was recorded under. Null: no limit. */
@@ -348,10 +338,7 @@ export interface ReferralDetail extends Referral {
   adjustments: Referral[]
 }
 
-/**
- * One of the partner's sales by the id the portal and the feed give it ("c_..."), or null. The id
- * of an adjustment gives the sale it adjusts, so a link from either row leads to the whole account.
- */
+/** One of the partner's sales by its public id ("c_..."). An adjustment's id gives the sale it adjusts. */
 export async function referralDetail(env: Env, partnerId: number, id: string): Promise<ReferralDetail | null> {
   const db = env.DB!
   // The sale's own id stays in the query: only the public one leaves it.
@@ -387,7 +374,7 @@ export async function referralDetail(env: Env, partnerId: number, id: string): P
   return { ...row, invoice: invoice.payments > 1 ? invoice : null, adjustments: adjustments as Referral[] }
 }
 
-/** A product's link for a code. By searchParams: the product's URL may already have a query or a fragment. */
+/** Uses searchParams because the product's URL may already have a query or fragment. */
 export function referralLink(product: ProductConfig, code: string): string {
   const url = new URL(product.url)
   url.searchParams.set("ref", code)
@@ -404,11 +391,9 @@ export async function liveCode(env: Env, partnerId: number): Promise<string | nu
 }
 
 /**
- * Statements for one db.batch that end a partner's access: every session and
- * login link, and with feedAt every live feed token (revoked at that time) and
- * every grant to a site, approved or waiting.
- * keepLink leaves one link alone. With onlyIfSpent, nothing is revoked unless
- * that session spent that link, so these can run in the same batch as the spend.
+ * Statements that end a partner's access: every session and login link, and with feedAt every feed
+ * token and site grant. keepLink spares one link. With onlyIfSpent, they do nothing unless that
+ * session spent that link, so they can share a batch with the spend.
  */
 export function revokeAccess(
   db: D1Database,
@@ -439,11 +424,7 @@ export function revokeAccess(
 type LinkPurpose = { purpose: "sign_in" | "welcome" } | { purpose: "email_change"; newEmail: string }
 type LoginLink = { link: string; hash: string }
 
-/**
- * Who a link is for, as the caller last read them. `email` is the partner's
- * sign-in email. `session` is the session asking, or null when no one is
- * signed in (a sign-in request, the admin's welcome).
- */
+/** Who a link is for, as last read. `session` is null when no one is signed in. */
 export interface LinkOwner {
   id: number
   email: string
@@ -451,13 +432,11 @@ export interface LinkOwner {
 }
 
 /**
- * Creates a single-use login link; only its hash is stored. An email_change link
- * also makes newEmail the partner's sign-in email when it is used.
+ * Creates a single-use login link and stores its hash. An email_change link also sets newEmail when
+ * used.
  *
- * Returns null, creating nothing, if the owner is out of date (not active,
- * another sign-in email, session ended) or, with unlessUnusedWithinMs, if an
- * unused link of the same purpose was made within that time. The checks and
- * the insert are one statement.
+ * Returns null if the owner is out of date or, with unlessUnusedWithinMs, if a recent link of the
+ * same purpose is still unused. The checks and the insert are one statement.
  */
 async function createLoginLink(
   env: Env,
@@ -494,9 +473,8 @@ async function createLoginLink(
 }
 
 /**
- * Creates a login link and emails it; `message` builds the email around the link.
- * A link that fails to send is deleted, so it neither stays live nor holds back
- * the next request. Returns null if no link was created.
+ * Creates a login link and emails it. If sending fails, the link is deleted so it doesn't block the
+ * next request. Returns null if no link was created.
  */
 export async function sendLoginLink(
   env: Env,

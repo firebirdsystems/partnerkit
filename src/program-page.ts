@@ -1,10 +1,6 @@
 /**
- * The program page for a company with no site of its own: what the program
- * pays, how it works, the application form, and a thank-you page.
- *
- * Served only when the config's site is this service's own address, at
- * programPath (default "/partners") and its "/thanks". A company with its own
- * site describes the program there and posts its form to /apply (apply.ts).
+ * The built-in program page and its thank-you page, for a company with no site of its own. Served
+ * only when the config's site is this service's own address.
  */
 
 import { cookieDays, joinNames, offeredProducts, program, programPath, thanksPath } from "./config"
@@ -28,11 +24,8 @@ export const isProgramPage = (req: Request, env: Env) => matchProgramPage(req, e
 
 let warned = false
 /**
- * Logs once when programPath collides with one of the service's own routes
- * (under /admin, /portal or /feed/v1, say), so the page isn't served there.
- * service.ts calls this for GET and HEAD requests another route handled. The
- * config can't reject such a path up front: it is fine when the page is on
- * another site, and which site this is isn't known until a request arrives.
+ * Logs once if programPath collides with one of the service's routes, which hides the page. It
+ * can't be checked with the config, because the path is fine when the page is on another site.
  */
 export function warnIfPageShadowed(req: Request, env: Env): void {
   if (warned || (req.method !== "GET" && req.method !== "HEAD") || !isProgramPage(req, env)) return

@@ -1,13 +1,10 @@
 /**
- * The program's public description and status, for a registry of programs or
- * anyone checking on one. See spec/README.md.
+ * The program's public description and status. See spec/README.md.
  *
- *   GET /.well-known/partner-program.json          Who runs it, what it pays, where its parts are
- *   GET /.well-known/partner-program-status.json   Whether Stripe events and the daily run are recent
+ * GET /.well-known/partner-program.json          Who runs it, what it pays, where its parts are
+ * GET /.well-known/partner-program-status.json   Whether Stripe events and the daily run are recent
  *
- * No token needed: the first repeats the program page, and the second says
- * only "within the last N days", never how often or how much. The first adds
- * what the program has paid out if the config sets showTotals (see totals.ts).
+ * The status says only "within the last N days", never how often or how much.
  */
 
 import { connectSites, cookieDays, offeredProducts, program, programPath, secretName } from "./config"
@@ -18,7 +15,7 @@ import { DAY_MS, now } from "./time"
 import { publicTotals } from "./totals"
 import { SOFTWARE_VERSION } from "./version"
 
-/** Version of both documents' shape. Adding a field keeps it; changing or removing one needs a new version. */
+/** Version of both documents. Adding a field keeps it; changing or removing one needs a new version. */
 export const SPEC_VERSION = 1
 
 export const DESCRIPTION_PATH = "/.well-known/partner-program.json"
@@ -75,7 +72,7 @@ async function description(env: Env, origin: string) {
 const SWEEP = "sweep"
 const webhookBeat = (product: string) => `webhook:${product}`
 
-/** At most one write a day. Never throws: the work it records is done and must not fail or be retried over it. */
+/** Writes at most once a day. Never throws, because the work it records is already done. */
 async function recordHeartbeat(env: Env, name: string): Promise<void> {
   try {
     await env
@@ -90,7 +87,7 @@ async function recordHeartbeat(env: Env, name: string): Promise<void> {
 }
 
 export const sweepRan = (env: Env) => recordHeartbeat(env, SWEEP)
-/** Called for any event with a valid signature. Test mode counts, since that is how an owner checks an endpoint. */
+/** Called for any validly signed event, test mode included. */
 export const webhookHeard = (env: Env, product: string) => recordHeartbeat(env, webhookBeat(product))
 
 async function status(env: Env) {

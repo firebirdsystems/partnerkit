@@ -1,21 +1,16 @@
 /**
- * Letting a site show a partner their earnings, for the sites the config's connect allows. See
- * "Connect" in spec/README.md.
+ * Lets a site named in the config's `connect` show a partner their earnings. See "Connect" in
+ * spec/README.md.
  *
- *   POST   /connect/v1/grants       The site asks a partner, by email address. The partner is
- *                                   emailed a link, and nothing is readable until they approve.
- *   DELETE /connect/v1/grants       The site gives up the grant the request names
- *   GET    /portal/connect/:token   The link in that email: what is asked, and an Approve button
- *   POST   /portal/connect/:token   Approves
- *   POST   /portal/connect/revoke   A signed-in partner disconnects a site (routed by portal.ts)
+ * POST   /connect/v1/grants       The site asks a partner, by email address
+ * DELETE /connect/v1/grants       The site gives up a grant
+ * GET    /portal/connect/:token   The link emailed to the partner, with an Approve button
+ * POST   /portal/connect/:token   Approves
+ * POST   /portal/connect/revoke   The partner disconnects a site
  *
- * The portal's Account page also links a signed-in partner to <site>/connect/start?program=<this
- * program's hostname>, so they can start there with the program already chosen.
- *
- * A site's requests are signed (signed.ts). Its word that someone holds an email address is
- * enough to send that address one email, and never enough to read anything: the partner's click
- * on the program's own email is what approves. An approved grant reads /feed/v1/summary (feed.ts)
- * until the partner or the site ends it, or the partner's sign-in email changes.
+ * Requests from sites are signed (signed.ts). A site can cause an email to be sent, but can read
+ * nothing until the partner approves from that email. A grant reads /feed/v1/summary until either
+ * side ends it or the partner's sign-in email changes.
  */
 
 import { connectSites, program, programName } from "./config"
@@ -30,18 +25,18 @@ import { newToken, sha256Hex } from "./tokens"
 export const CONNECT_PATH = "/connect/v1/grants"
 /** Where a partner goes back to on the site, after approving. */
 export const RETURN_PATH = "/connect/return"
-/** Where a partner starts on the site, from the portal: ?program= names this program's hostname. */
+/** Where a partner starts on the site. ?program= is this program's hostname. */
 export const START_PATH = "/connect/start"
 
 /** A site's page for connecting the program at `origin`. */
 export const startUrl = (site: string, origin: string) =>
   `${site}${START_PATH}?program=${encodeURIComponent(new URL(origin).host)}`
 
-/** How long an approval link works, and how long an approval email counts towards ASKS_PER_DAY. */
+/** How long an approval link works, and how long its email counts towards ASKS_PER_DAY. */
 export const APPROVAL_TTL_MS = DAY_MS
 /** Minimum gap between approval emails for one grant, while the last one's link still works. */
 export const ASK_GAP_MS = 5 * MINUTE_MS
-/** Approval emails one partner can be sent in a day, over all sites. They go out under the program's name. */
+/** Approval emails per partner per day, over all sites. */
 export const ASKS_PER_DAY = 5
 
 const host = (site: string) => new URL(site).host
@@ -78,17 +73,15 @@ export async function handleConnect(req: Request, env: Env, ctx: ExecutionContex
 
   if (!signed.email) return json({ error: "The request names no email address." }, 400, headers)
   if (!(await underRateLimit(env.FEED_LIMITER, `connect:${signed.site}`))) return tooMany()
-  // The lookup and the email run after the response, so neither the answer nor
-  // its timing tells the site who is a partner.
+  // Runs after the response, so the site can't tell from the answer or its timing who is a partner.
   const { site, email } = signed
   runAfterResponse(ctx, "[connect] approval email", () => ask(env, new URL(req.url).origin, site, email, grant))
   return json({ asked: true }, 202, headers)
 }
 
 /**
- * Emails the partner an approval link, if the address is an active partner's. Nothing is sent for
- * a grant that is live, for one whose last email is minutes old and still works, or past the
- * day's limit.
+ * Emails an active partner an approval link. Skipped if the grant is live, a recent link still
+ * works, or the day's limit is reached.
  */
 async function ask(env: Env, origin: string, site: string, email: string, grant: string): Promise<void> {
   const db = env.DB!
@@ -101,16 +94,15 @@ async function ask(env: Env, origin: string, site: string, email: string, grant:
   const at = Date.now()
   const ago = (ms: number) => new Date(at - ms).toISOString()
   const [, { meta }] = await db.batch([
-    // The site now holds this grant id, so links sent for any other must not
-    // approve one it has forgotten, whether or not an email goes out now.
+    // The site now holds this grant id, so links for its earlier ones must stop working, even if no
+    // email goes out.
     db
       .prepare(
         "UPDATE grant_requests SET closed_at = ? WHERE partner_id = ? AND site = ? AND id_hash <> ? AND closed_at IS NULL",
       )
       .bind(ago(0), partner.id, site, grant),
-    // One statement checks the limits and records the email, so requests sent
-    // together can't all pass a limit only some of them fit. The partner is read
-    // again: they may have been disabled, or changed their email, since.
+    // One statement checks the limits and records the email, so concurrent requests can't exceed
+    // them. The partner is read again in case they were disabled or changed email.
     db
       .prepare(
         `INSERT INTO grant_requests (token_hash, id_hash, partner_id, site, asked_at)
@@ -152,7 +144,7 @@ const lapsed = () =>
     400,
   )
 
-/** An approval link that still works. ?1 is its token's hash, ?2 the time a link sent then has just lapsed. */
+/** An approval link that still works. ?1 is its token's hash, ?2 the oldest time it could have been sent. */
 const OPEN_REQUEST = `FROM grant_requests r JOIN partners p ON p.id = r.partner_id
   WHERE r.token_hash = ?1 AND r.closed_at IS NULL AND r.asked_at > ?2 AND p.status = 'active'`
 const lapsedSince = () => new Date(Date.now() - APPROVAL_TTL_MS).toISOString()
@@ -173,7 +165,7 @@ async function openRequest(env: Env, tokenHash: string): Promise<GrantRequest | 
   return row && connectSites().includes(row.site) ? row : null
 }
 
-/** Shows what is asked and a button, so opening the link (or a mail scanner opening it) approves nothing. */
+/** Only shows a button, so a mail scanner opening the link approves nothing. */
 export async function approvalPage(env: Env, token: string): Promise<Response> {
   const request = await openRequest(env, await sha256Hex(token))
   if (!request) return lapsed()
@@ -193,10 +185,9 @@ export async function approve(env: Env, token: string): Promise<Response> {
   const link = await sha256Hex(token)
   const request = await openRequest(env, link)
   if (!request) return lapsed()
-  // One transaction. The insert reads the link again, so of two presses at
-  // once only the first approves. It takes the place of the partner's earlier
-  // grant to the site, and uses up every link they were sent for it. A grant id
-  // someone else already holds (another site chose the same one) approves nothing.
+  // One transaction. The insert reads the link again, so a double click approves once. It replaces
+  // the partner's earlier grant to the site and uses up their other links. A grant id already in
+  // use approves nothing.
   const stamp = now()
   const [{ meta }] = await db.batch([
     db
@@ -226,11 +217,8 @@ export async function approve(env: Env, token: string): Promise<Response> {
 }
 
 /**
- * The Account page's section on connected sites: those the partner has connected, and a link to
- * start at each allowed site they haven't. Empty in a program that allows none.
- *
- * The link only takes the partner to the site, with this program named. It approves nothing: the
- * site still asks by the address they sign in with there, and the email is still what approves.
+ * The Account page's section on connected sites, with a link to start at each allowed site not yet
+ * connected. The link approves nothing by itself. Empty if the config allows no sites.
  */
 export async function connectSection(
   env: Env,
@@ -268,7 +256,7 @@ ${list}
 ${start}`
 }
 
-/** Ends one of the partner's grants, identified by a prefix of its stored hash. False if there was none. */
+/** Ends one of the partner's grants, found by a prefix of its stored hash. */
 export async function disconnect(env: Env, partnerId: number, ref: string): Promise<boolean> {
   const { meta } = await env
     .DB!.prepare("DELETE FROM grants WHERE partner_id = ? AND substr(id_hash, 1, 16) = ?")
@@ -278,8 +266,8 @@ export async function disconnect(env: Env, partnerId: number, ref: string): Prom
 }
 
 /**
- * Run daily. Ends every grant to a site the config no longer allows, so that allowing it again
- * later doesn't bring old approvals back, and drops the emails that no longer count.
+ * Run daily. Ends grants to sites no longer in the config, so that adding one back doesn't revive
+ * old approvals, and deletes expired requests.
  */
 export async function clearGrants(env: Env): Promise<void> {
   const db = env.DB!

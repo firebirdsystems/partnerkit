@@ -21,15 +21,12 @@ import { invoiceDiscounts, invoicePromotions, promotionPartner } from "./promoti
 import { rehearse } from "./rehearsal"
 
 /**
- * A subscription payment. The product's checkout puts the partner's code in
- * the subscription's metadata (referral_code), and Stripe copies it onto every
- * invoice: under parent.subscription_details since API version 2025-03-31,
- * under subscription_details before.
+ * A subscription payment. The checkout puts the partner's code in the subscription's metadata, and
+ * Stripe copies it onto every invoice: under parent.subscription_details since API version
+ * 2025-03-31, under subscription_details before.
  *
- * With promotionCodes, a partner's promotion code on the subscription's first
- * invoice counts ahead of that, for that invoice and every later one of the
- * subscription: otherwise a customer who followed one partner's link and then
- * typed another's code would go back to the first from the second invoice on.
+ * With promotionCodes, a partner's promotion code on the first invoice takes priority over the
+ * link, for the whole subscription.
  */
 export async function subscriptionInvoice(
   env: Env,
@@ -47,9 +44,8 @@ export async function subscriptionInvoice(
   const subscription = idOf(details?.subscription) ?? idOf(invoice.subscription)
   const subscriptionPath = subscription && `subscriptions/${encodeURIComponent(subscription)}`
   const linked = invoiceCode(invoice)
-  // A promotion code counts on the invoice that starts a subscription, and on no other: one added to a
-  // running subscription would hand a partner a customer the company already had. An invoice of no
-  // subscription (a one-time sale's, or one sent by hand) is no sale of this product.
+  // Only a subscription's first invoice counts. A promotion code added later would hand a partner a
+  // customer the company already had.
   const discounted =
     productConfig(product)?.promotionCodes === true &&
     subscription !== null &&
@@ -70,12 +66,12 @@ export async function subscriptionInvoice(
     }
     return rehearse(env, product, test, id, event.created, details?.metadata, subscriptionPath, sale, promotion)
   }
-  // An invoice for nothing earns nothing, but a first month free is where a promotion code is typed.
+  // A free first month still sets who the subscription is credited to.
   if (paid <= 0 && !discounted) return "ignored"
   const kept =
     productConfig(product)?.promotionCodes && subscription ? await promotionCredit(env, product, subscription) : null
   if (!linked && !discounted && !kept) return "no code"
-  // Before anything is read from Stripe or kept: on a shared account the sale may be another product's.
+  // Check this before reading from Stripe: on a shared account the sale may be another product's.
   if (
     !(await isOurSale(
       env,
@@ -91,11 +87,8 @@ export async function subscriptionInvoice(
   let credit: Credit | null = kept
   if (discounted) {
     const typed = await promotionPartner(env, product, await invoicePromotions(env, product, invoice, id), kept?.code)
-    // The first invoice decides, each time it is read. Sent again, one that recorded nothing (it was for
-    // nothing, or was refused) moves the credit to another partner its promotion code now names, or drops
-    // it if the code names none. Every other mistake is corrected in the database: an invoice that
-    // recorded a sale is answered as a duplicate before it gets here, one that lists no discount never
-    // reaches this step, and promotionPartner goes on counting the partner already credited.
+    // The first invoice decides who is credited, each time it is delivered. If it recorded nothing
+    // before, resending it can move or drop the credit.
     if (typed) await keepPromotionCredit(env, product, subscription!, typed)
     else if (kept) await dropPromotionCredit(env, product, subscription!)
     credit = typed
@@ -114,9 +107,8 @@ function invoiceSale(
   event: StripeEvent,
   { id, paid, credit }: { id: string; paid: number; credit: Credit },
 ): Sale {
-  // The line the payment is for gives the plan name and period. It isn't
-  // always the first: a mid-cycle plan change can put a proration credit for
-  // the old plan first, and a first invoice a one-off item such as a setup fee.
+  // The plan and period come from the line being paid for. It isn't always first: there may be a
+  // proration credit or a setup fee before it.
   const lines = ((obj(invoice.lines)?.data as unknown[] | undefined) ?? []).map(obj)
   const charged = lines.filter((l) => (num(l?.amount) ?? 0) > 0)
   const line =
@@ -130,17 +122,15 @@ function invoiceSale(
 
   const excludingTax = num(invoice.total_excluding_tax)
   if (excludingTax === null) throw new Error(`invoice ${id} has no total_excluding_tax`)
-  // Only the amount collected earns: customer credit balance can cover part
-  // of the total, and amount_paid excludes it. Tax is removed in the invoice's
-  // own proportion.
+  // Only the amount collected earns. Customer credit can cover part of the total, and tax is
+  // removed in proportion.
   const total = num(invoice.total)
   const basis = total !== null && total > paid ? Math.round((excludingTax * paid) / total) : excludingTax
 
   const chargeId = idOf(invoice.charge)
   const paymentIntent = idOf(invoice.payment_intent)
-  // An invoice paid out of band has no Stripe payment, so a lookup would fail
-  // on every redelivery. recordSale looks up only once it knows the sale earns,
-  // so unknown codes and late renewals don't cost a Stripe call or need a key.
+  // An invoice paid out of band has no Stripe payment to look up. The lookup is lazy so that sales
+  // that earn nothing don't need a Stripe call or a key.
   const findPayments =
     !chargeId && !paymentIntent && invoice.paid_out_of_band !== true
       ? () => invoicePayments(env, product, id)
@@ -172,7 +162,7 @@ const isSubscriptionLine = (line: Record<string, unknown> | null) =>
 const isProration = (line: Record<string, unknown> | null) =>
   line?.proration === true || obj(obj(line?.parent)?.subscription_item_details)?.proration === true
 
-/** "1 × Notes Team (at $9.00 / month)" becomes "Notes Team, monthly". The description never names the customer. */
+/** "1 × Notes Team (at $9.00 / month)" becomes "Notes Team, monthly". */
 export function planLabel(description: string | null): string | null {
   if (!description) return null
   const m = /^\s*\d+\s*×\s*(.+?)\s*\(at [^/]+\/\s*(\w+)\)\s*$/.exec(description)

@@ -39,11 +39,11 @@ async function payableBalances(env: Env): Promise<PayableRow[]> {
   return results
 }
 
-/** A balance that can be sent now: at or above the minimum, to a PayPal email that isn't on hold. */
+/** At or above the minimum, with a PayPal email that isn't on hold. */
 const canPay = (r: PayableRow) =>
   r.payable >= minimumPayout(r.currency) && !!r.paypal_email && !paypalHeldUntil(r.paypal_changed_at)
 
-/** Whether a balance goes in a new PayPal file: one that can be paid, to an address and in an amount a file can hold. */
+/** Payable, with an address and an amount that a PayPal file can hold. */
 const inPaypalFile = (r: PayableRow) =>
   canPay(r) && safeAddress(r.paypal_email!) && paypalAmount(r.payable, r.currency) !== null
 
@@ -61,7 +61,7 @@ export async function paypalFile(env: Env, asked: string | null, at: string | nu
   })
 }
 
-/** Makes the file in a currency from the balances that can go in one, unless one is still open. */
+/** Makes the PayPal file for a currency, unless one is still open. */
 export async function makePaypalFile(env: Env, asked: string): Promise<Response> {
   const currency = asked.toLowerCase()
   const code = currency.toUpperCase()
@@ -85,7 +85,7 @@ export async function makePaypalFile(env: Env, asked: string): Promise<Response>
   )
 }
 
-/** The form that records a payment. `fileAt` makes it the partner's payment in the PayPal file made then. */
+/** `fileAt` makes it the partner's payment in the PayPal file made at that time. */
 const recordForm = (partnerId: number, email: string, currency: string, cents: number, fileAt = "") =>
   `<form class="inline" method="post" action="/admin/payouts">
              ${fileAt ? `<input type="hidden" name="file_at" value="${esc(fileAt)}">` : ""}<input type="hidden" name="partner_id" value="${partnerId}"><input type="hidden" name="paypal_email" value="${esc(email)}"><input type="hidden" name="currency" value="${esc(currency)}"><input type="hidden" name="amount_cents" value="${cents}">
@@ -95,7 +95,7 @@ export async function payoutsPage(env: Env, flash: string): Promise<Response> {
   const [results, files] = await Promise.all([payableBalances(env), openFiles(env)])
   const sent = (id: number, currency: string) => files.get(currency)?.waiting.find((w) => w.id === id)
 
-  // A payment in a file is recorded as the file has it, whatever the balance and the address are now.
+  // Uses the file's address and amount, not the current ones.
   const fromFile = (id: number, currency: string, w: FileRow) =>
     `${recordForm(id, w.email, currency, w.cents, files.get(currency)!.at)} <span class="muted">${money(w.cents, currency)} to ${esc(w.email)} in the file of ${esc(day(files.get(currency)!.at))}</span>`
 
@@ -186,9 +186,8 @@ export async function payout(env: Env, origin: string, field: (k: string) => str
   const partnerId = Number(field("partner_id"))
   const currency = field("currency").toLowerCase()
   const ref = field("paypal_ref")
-  // The balance the admin saw and sent in PayPal. If it changed since, they
-  // are asked whether the payment has gone; "sent" is their yes.
-  // The form on the partner's page gives "amount", as typed, instead.
+  // The balance the admin saw and paid. If it has changed, they are asked whether the money has
+  // gone, and "sent" is their yes. The form on the partner's page sends "amount", as typed.
   const sent = field("sent") === "1"
   const expected = field("amount_cents")
     ? Number(field("amount_cents"))
@@ -201,8 +200,7 @@ export async function payout(env: Env, origin: string, field: (k: string) => str
   if (!Number.isInteger(partnerId) || partnerId <= 0 || !/^[a-z]{3}$/.test(currency) || !ref || ref.length > 100) {
     return back("/admin/payouts", "err", "A partner, currency and PayPal reference are required.")
   }
-  // Refuse only a payment to the address on hold. One already sent still has to
-  // be recorded, whether the admin says so or the page showed the old address.
+  // Refuse a payment to an address on hold, unless it has already been sent.
   const partner = await env
     .DB!.prepare("SELECT name, email, status, paypal_email, paypal_changed_at FROM partners WHERE id = ?")
     .bind(partnerId)
@@ -215,8 +213,8 @@ export async function payout(env: Env, origin: string, field: (k: string) => str
     }>()
   const heldUntil = paypalHeldUntil(partner?.paypal_changed_at ?? null)
   const paidTo = field("paypal_email")
-  // Nor is a payment in a file refused: its address wasn't on hold when the file was made, and it may have gone.
-  // Only a payment recorded from the file's own form is the file's: another to the partner leaves it waiting.
+  // A payment in a file may already have gone, so a later hold doesn't block it. `file_at` is only
+  // set by the file's own form.
   const fileAt = field("file_at") || null
   const waiting = async () => {
     const file = fileAt ? (await openFiles(env)).get(currency) : undefined
@@ -255,7 +253,7 @@ export async function payout(env: Env, origin: string, field: (k: string) => str
     )
   }
   if (expected === null) return back("/admin/payouts", "err", result.error)
-  // A payment in a file was sent, though the minimum has since been raised above it: it is recorded as sent too.
+  // The file's payment was sent, but the minimum has since been raised above it.
   const under =
     result.balanceCents === undefined &&
     !sent &&

@@ -40,16 +40,13 @@ const sumCell = (rows: BalanceRow[] | undefined, key: "held" | "payable" | "paid
     .map((r) => money(r[key], r.currency))
     .join("<br>") || `<span class="muted">—</span>`
 
-/** A partner row with REQUESTED_CLASH: whether an unapproved application's requested code is 'taken' or 'shared'. */
+/** requested_clash comes from REQUESTED_CLASH in partner-data.ts. */
 type Application = PartnerRow & { requested_clash: "taken" | "shared" | null }
 
 /** Turned down, never approved. A partner disabled after approval has an approved_at. */
 export const isDeclined = (p: PartnerRow) => p.status === "disabled" && !p.approved_at
 
-/**
- * The approve form for a pending or declined application. The code field is prefilled
- * with the requested code unless it is taken; a shared one is prefilled with a warning.
- */
+/** Prefilled with the requested code unless it is taken. */
 const approveForm = (p: Application) => {
   const asked = p.requested_code?.toUpperCase() ?? ""
   const prefill = asked && p.requested_clash !== "taken" ? ` value="${esc(asked)}"` : ""
@@ -168,7 +165,7 @@ export async function partnerPage(env: Env, flash: string, id: number): Promise<
       .prepare("SELECT product, rate_bps, set_at FROM partner_rates WHERE partner_id = ?")
       .bind(id)
       .all<{ product: Product; rate_bps: number; set_at: string }>(),
-    // Reversed sales count: a refund can arrive after the money was sent and before it was recorded.
+    // Include reversed sales: a refund can arrive between sending the money and recording it.
     db
       .prepare("SELECT DISTINCT currency FROM commissions WHERE partner_id = ? AND parent_id IS NULL ORDER BY currency")
       .bind(id)

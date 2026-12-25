@@ -23,10 +23,7 @@ export function json(data: unknown, status = 200, headers: Record<string, string
   })
 }
 
-/**
- * The body as text, or null if it is over max bytes. Reading stops there, so a public
- * endpoint can't be made to buffer a huge body.
- */
+/** The body as text, or null if it is over max bytes. Stops reading at the limit. */
 export async function readCapped(from: Request | Response, max: number): Promise<string | null> {
   if (Number(from.headers.get("Content-Length")) > max) return null
   if (!from.body) return ""
@@ -47,10 +44,9 @@ export async function readCapped(from: Request | Response, max: number): Promise
 }
 
 /**
- * The trimmed fields of a form POST, or the response that refuses it. The Origin must be one
- * of origins, because a form posted from another site would carry the visitor's cookies. The
- * body is capped at 32 KiB: the longest application is 2,000 characters of
- * notes, at up to 9 bytes each once form-encoded.
+ * The trimmed fields of a form POST, or the response that refuses it. Checks the Origin, because a
+ * form on another site would carry the visitor's cookies. 32 KiB fits the longest application:
+ * 2,000 characters at up to 9 bytes each once encoded.
  */
 export async function readForm(req: Request, origins: string[]): Promise<((k: string) => string) | Response> {
   if (!origins.includes(req.headers.get("Origin") ?? "")) return new Response("Forbidden", { status: 403 })

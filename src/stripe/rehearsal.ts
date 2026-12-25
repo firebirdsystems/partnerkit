@@ -21,10 +21,9 @@ import { OTHER_PRODUCT, TEST_REFERRAL } from "./outcomes"
 import { currentVerdict, referralProduct, saleVerdict } from "./ownership"
 
 /**
- * A sale with a test referral's code: does what a partner's sale would go through and notes what came
- * of it, with nothing written to the ledger. `sale` is null when nothing was paid, as for a free trial,
- * which still shows that the code arrived. `promotion` finds the partner's promotion code that a real sale
- * would be credited by instead of the link. Throws where a real sale would, so Stripe sends it again.
+ * Takes a sale with a test referral's code through the same steps as a real one and notes the
+ * result, without touching the ledger. `sale` is null when nothing was paid. Throws where a real
+ * sale would, so Stripe retries it.
  */
 export async function rehearse(
   env: Env,
@@ -82,13 +81,12 @@ async function workOut(sale: Sale, terms: ProductConfig["terms"]): Promise<Worke
   }
 }
 
-/** Outcomes that can leave a new sale without a partner: null is one that failed. OTHER_PRODUCT may be one that names none. */
+/** Outcomes that can leave a new sale without a partner. Null means it failed. */
 const UNCREDITED = new Set([null, "ignored", OTHER_PRODUCT, TEST_REFERRAL, "no code", "unknown_code"])
 
 /**
- * Notes a new customer's sale that credited nobody and carries no partner's code, which is what the
- * Test page shows when the checkout isn't passing the code on. A sale for nothing counts; a renewal,
- * and a sale that names another product, don't. Nothing here may change what Stripe is answered.
+ * Notes a new customer's sale that credited nobody. The Test page uses these to show that the
+ * checkout isn't passing the code on. Never throws, so it can't change the answer to Stripe.
  */
 export async function noteUncoded(
   env: Env,
@@ -105,7 +103,7 @@ export async function noteUncoded(
   }
 }
 
-/** What a new sale has where the test's code should be, or null if it is none of the test's business. */
+/** What the sale had in place of the test's code, or null if it isn't relevant to the test. */
 async function codeInstead(
   env: Env,
   product: Product,
@@ -115,7 +113,7 @@ async function codeInstead(
   if (!UNCREDITED.has(outcome)) return null
   const named = referralProduct(metadata)
   if (named !== null && !saleVerdict(env, product, named).take) return null
-  // A first invoice for nothing records no sale, but keeps the partner its promotion code named.
+  // A free first invoice records no sale, but its promotion code may have credited a partner.
   if (subscription !== null && (await promotionCredit(env, product, subscription)) !== null) return null
   if (code === null) return "none"
   const test = await testRun(env, code)

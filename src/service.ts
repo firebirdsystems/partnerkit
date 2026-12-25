@@ -17,7 +17,7 @@ import { settleRefundTotals } from "./stripe/charges"
 import { handleWebhook } from "./stripe/webhook"
 import { sendSummary } from "./summary"
 
-/** The response for one of the service's fixed routes, which take precedence over the program page, or null. */
+/** Fixed routes, which take precedence over the program page. Null if none matches. */
 function fixedRoute(req: Request, env: Env, ctx: ExecutionContext): Response | Promise<Response> | null {
   const { pathname } = new URL(req.url)
   const webhook = /^\/webhooks\/([a-z][a-z0-9_]*)$/.exec(pathname)?.[1]

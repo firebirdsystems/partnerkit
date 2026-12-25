@@ -1,15 +1,15 @@
 /**
- * The file PayPal Payouts takes as an upload, to send many payouts at once, and the memory of each file made.
+ * The file PayPal Payouts takes as an upload, one per currency.
  *
- * PayPal takes one currency to a file. A file is remembered from when it is made until every payment in it has a
- * payout recorded, or the admin forgets it. While it is open no other file is made in that currency, so no balance
- * is sent twice, and its payments are recorded against the amounts in it, not the balances as they are later.
+ * A file stays open until every payment in it is recorded or the admin forgets it. No other file is
+ * made in that currency meanwhile, so no balance is sent twice. Its payments are recorded at the
+ * amounts in the file, not the current balances.
  */
 import type { Env } from "./env"
 import { currencyDigits, toUnits } from "./money"
 import { now } from "./time"
 
-/** One payment in a file: the partner, and the address and amount as they were when the file was made. */
+/** One payment in a file, with the address and amount from when it was made. */
 export interface FileRow {
   id: number
   email: string
@@ -21,20 +21,20 @@ export interface PaypalFile {
   /** When it was made. */
   at: string
   rows: FileRow[]
-  /** The rows with no payout recorded since the file was made. Empty once the file is finished, and no longer open. */
+  /** Payments not yet recorded. When there are none, the file is finished. */
   waiting: FileRow[]
 }
 
 /** The most rows PayPal takes in one payment file. */
 export const PAYPAL_FILE_ROWS = 5000
 
-/** PayPal's payment file takes a comma as the decimal mark in these currencies, and a period in the rest. */
+/** PayPal wants a decimal comma in these currencies. */
 const COMMA_DECIMAL = new Set(["eur", "brl"])
 
-/** PayPal sends only whole amounts in these currencies, though Stripe counts two of them in hundredths. */
+/** PayPal only sends whole amounts in these, though Stripe counts huf and twd in hundredths. */
 const WHOLE_ONLY = new Set(["huf", "jpy", "twd"])
 
-/** The amount as PayPal's file wants it, or null if PayPal can't send that amount in the currency. */
+/** The amount as PayPal's file wants it, or null if PayPal can't send it. */
 export function paypalAmount(cents: number, currency: string): string | null {
   const code = currency.toLowerCase()
   if (WHOLE_ONLY.has(code)) {
@@ -46,9 +46,9 @@ export function paypalAmount(cents: number, currency: string): string | null {
 }
 
 /**
- * Whether an address can go in a file. The file can't escape a formula, since PayPal reads the address as it is
- * written, and the owner may open the file in a spreadsheet first. So an address a spreadsheet would run, and that
- * has more in it than the plain letters of an address like +tag@example.com, is left to be paid by hand.
+ * Whether an address can go in a file. The owner may open the file in a spreadsheet, and PayPal
+ * wouldn't accept an escaped address, so one that a spreadsheet could run as a formula is left to
+ * be paid by hand. +tag@example.com is fine.
  */
 export const safeAddress = (email: string) => !/^[=+\-@\t\r]/.test(email) || /^[a-z0-9._+-]+@[a-z0-9.-]+$/i.test(email)
 
@@ -56,8 +56,8 @@ export const safeAddress = (email: string) => !/^[=+\-@\t\r]/.test(email) || /^[
 const cell = (v: string) => (/[",\r\n]/.test(v) ? `"${v.replace(/"/g, '""')}"` : v)
 
 /**
- * The file's text: no header, and on each row the PayPal email, amount, currency, an id for the partner, no note,
- * and the PayPal wallet.
+ * No header. Columns: PayPal email, amount, currency, an id for the partner, a blank note, the
+ * PayPal wallet.
  */
 export const fileText = (file: Pick<PaypalFile, "currency" | "rows">) =>
   file.rows
@@ -92,9 +92,8 @@ export async function openFiles(env: Env): Promise<Map<string, PaypalFile>> {
 }
 
 /**
- * Makes and remembers a file in the currency from these balances, in place of a finished one, and says how many
- * payments it holds. None, if a file is open. One statement checks and writes, so nothing gets in between: a
- * balance goes in only if it is still what was seen, to the address seen, so not one that a payout has just paid.
+ * Makes a file from these balances and returns how many payments it holds, or 0 if one is open. A
+ * single statement checks and writes, so a balance goes in only if it hasn't changed.
  */
 export async function makeFile(env: Env, currency: string, rows: FileRow[]): Promise<number> {
   const db = env.DB!
@@ -121,14 +120,13 @@ export async function makeFile(env: Env, currency: string, rows: FileRow[]): Pro
 }
 
 /**
- * SQL for the batch that records a payout as a file's payment, so that the payout and the file can't come apart.
- * In both, `?2` is the partner and `?3` the currency.
+ * SQL that records a payout as a file's payment, in the payout's own batch. `?2` is the partner and
+ * `?3` the currency.
  */
 export const FILE_ROW = {
   /**
-   * A condition on writing the payout, with `?9` when the file was made: the payment is in that file, still
-   * waiting, and of this amount. Without it
-   * a second record of one payment, under another PayPal reference, would take the amount off the partner twice.
+   * Condition on writing the payout (`?9` is when the file was made): the payment is still waiting,
+   * at this amount. Stops it being recorded twice under different PayPal references.
    */
   waiting: (amount: string) => `EXISTS (SELECT 1 FROM paypal_file_rows WHERE partner_id = ?2 AND currency = ?3
     AND made_at = ?9 AND payout_id IS NULL AND amount_cents = ${amount})`,
@@ -138,7 +136,7 @@ export const FILE_ROW = {
       AND EXISTS (SELECT 1 FROM payouts WHERE id = ?1)`,
 }
 
-/** The amount of the partner's payment still waiting in the currency's file made then, or null if there is none. */
+/** The amount of the partner's payment still waiting in that file, or null. */
 export async function waitingCents(env: Env, partnerId: number, currency: string, at: string): Promise<number | null> {
   const row = await env
     .DB!.prepare(
@@ -149,7 +147,7 @@ export async function waitingCents(env: Env, partnerId: number, currency: string
   return row?.amount_cents ?? null
 }
 
-/** Forgets the file in the currency, made at that time: its unrecorded payments can go in a new one. */
+/** Forgets a file, so its unrecorded payments can go in a new one. */
 export async function forgetFile(env: Env, currency: string, at: string): Promise<void> {
   await env.DB!.prepare("DELETE FROM paypal_file_rows WHERE currency = ?1 AND made_at = ?2").bind(currency, at).run()
 }

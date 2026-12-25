@@ -1,8 +1,8 @@
 /** Currency amounts, stored in the smallest unit (cents). */
 
 /**
- * The currencies Stripe's amounts don't count in hundredths. Not taken from Intl, which gives the decimals
- * people write: none for huf, isk, ugx, idr or cop, whose Stripe amounts are in hundredths all the same.
+ * Currencies whose Stripe amounts aren't in hundredths. Intl can't be used: it gives huf, isk, ugx,
+ * idr and cop no decimals, but Stripe counts them in hundredths.
  */
 const ZERO_DECIMAL = new Set("bif clp djf gnf jpy kmf krw mga pyg rwf vnd vuv xaf xof xpf".split(" "))
 const THREE_DECIMAL = new Set("bhd jod kwd omr tnd".split(" "))

@@ -36,8 +36,8 @@ export interface CommissionRow {
   payable_at: string
   state: "held" | "payable" | "paid" | "reversed"
   /**
-   * refund, dispute, self_referral or outside_window. A paid row can carry
-   * outside_window: it stays paid and an adjustment row takes the money back.
+   * refund, dispute, self_referral or outside_window. A paid row can carry outside_window: an
+   * adjustment row takes the money back.
    */
   reversed_reason: string | null
   payout_id: string | null
@@ -58,20 +58,14 @@ interface CodeOwner {
 /** Used when the config sets no minimumPayout. */
 const DEFAULT_MINIMUM_PAYOUT = 25
 
-/**
- * In the currency's smallest unit; smaller balances roll over to the next month.
- * One number of whole units serves every currency, whatever each is worth.
- */
+/** In the currency's smallest unit. The same number of whole units applies to every currency. */
 export const minimumPayout = (currency: string) =>
   (program().minimumPayout ?? DEFAULT_MINIMUM_PAYOUT) * 10 ** currencyDigits(currency)
 
 /**
- * A payment counts only if it falls at least this long before the window's
- * end. Both ends are normally billing period starts, which line up exactly, but
- * a sale with no period is dated when it was paid, a little after its period
- * began. Measured from that, the 13th monthly payment would land just before
- * the 12-month mark. Half a day is far more than that drift, and less than the
- * shortest billing period (a day), so no payment that should earn is lost.
+ * Slack at the end of the window. Window ends are normally billing period starts and line up
+ * exactly, but a sale with no period is dated when it was paid, slightly later, which would let a
+ * 13th monthly payment in. Half a day covers that and is shorter than any billing period.
  */
 const WINDOW_GRACE_MS = DAY_MS / 2
 
@@ -90,7 +84,7 @@ export function insideWindow(firstPaidAt: string, paidAt: string, months: number
   return new Date(paidAt).getTime() < addMonths(firstPaidAt, months).getTime() - WINDOW_GRACE_MS
 }
 
-/** Reasons a sale earns nothing whatever happens to its charge, so refunds and disputes leave it alone. */
+/** Refunds and disputes don't change a sale reversed for one of these. */
 const OWN_REASONS = ["self_referral", "outside_window"]
 const OWN_REASONS_SQL = OWN_REASONS.map((r) => `'${r}'`).join(", ")
 
@@ -117,14 +111,14 @@ export interface Sale {
   product: Product
   /** Already normalized by the caller. */
   code: string
-  /** Set when the code was read from a Checkout Session's client_reference_id, which a site may use for an id of its own. */
+  /** The code came from client_reference_id, which a site may use for an id of its own. */
   codeFromReference?: boolean
   plan: string
   /** Stripe customer id; the window is per customer. */
   customerRef: string | null
   chargeId: string | null
   paymentIntent: string | null
-  /** Looks up the payments when the event doesn't name one. Called only once the sale is known to earn. */
+  /** Looks up the payments when the event doesn't name one. Only called for a sale that earns. */
   findPayments?: () => Promise<Payment[]>
   /** What the customer paid, tax included. */
   chargedCents: number
@@ -132,21 +126,19 @@ export interface Sale {
   currency: string
   paidAt: string
   /**
-   * Start of the billing period paid for; the subscription window is measured
-   * from it. Measuring from paidAt would let a late first payment (failed and
-   * retried) push the window past the 13th billing date.
+   * Start of the billing period paid for. The window is measured from it, because a late first
+   * payment would otherwise push the window past the 13th billing date.
    */
   windowAt: string
   /** Compared with the partner's emails to catch self-referral; never stored. */
   customerEmail: string | null
-  /** The promotion code that named the partner, as the customer typed it. Absent when a link did. */
+  /** The promotion code that credited the partner, as typed. Absent when a link did. */
   promotionCode?: string | null
 }
 
 /**
- * Whether the code is, or was, an active partner's. A promotion code counts only then: one that spells a
- * disabled partner's code credits nobody, and must not take the sale from the partner whose link was followed.
- * With `current`, a code the partner has since replaced doesn't count: the company may want its text back.
+ * Whether the code belongs to an active partner. With `current`, a code they have since replaced
+ * doesn't count.
  */
 export async function isActivePartnerCode(env: Env, code: string, current = false): Promise<boolean> {
   const owner = await env
@@ -160,7 +152,7 @@ export async function isActivePartnerCode(env: Env, code: string, current = fals
 export const isPartnerCode = async (env: Env, code: string): Promise<boolean> =>
   (await env.DB!.prepare("SELECT 1 FROM codes WHERE code = ?").bind(code).first()) !== null
 
-/** How a sale found its partner: the partner's code, and the promotion code typed if that is what named them. */
+/** Who a sale is credited to, and the promotion code that did it, if one did. */
 export interface Credit {
   code: string
   promotionCode: string | null
@@ -176,7 +168,7 @@ export async function samePartner(env: Env, a: string, b: string): Promise<boole
   return shared !== null
 }
 
-/** Remembers that a subscription's invoices go to the partner whose promotion code its first invoice carried. */
+/** Credits a subscription's later invoices to the partner whose promotion code was on the first. */
 export async function keepPromotionCredit(
   env: Env,
   product: Product,
@@ -192,7 +184,7 @@ export async function keepPromotionCredit(
     .run()
 }
 
-/** Forgets a subscription's promotion code credit: its first invoice, read again, no longer carries a partner's code. */
+/** For a first invoice that, read again, no longer carries a partner's code. */
 export async function dropPromotionCredit(env: Env, product: Product, subscription: string): Promise<void> {
   await env
     .DB!.prepare("DELETE FROM promotion_credits WHERE product = ? AND subscription = ?")
@@ -200,11 +192,7 @@ export async function dropPromotionCredit(env: Env, product: Product, subscripti
     .run()
 }
 
-/**
- * The promotion code credit kept for a subscription, whatever has become of its partner. While they are
- * disabled the sale is refused as any sale of theirs is, and goes to nobody else: the subscription is
- * theirs again once they are active.
- */
+/** Returned even if the partner is disabled, so the sale isn't credited to someone else. */
 export async function promotionCredit(env: Env, product: Product, subscription: string): Promise<Credit | null> {
   const kept = await env
     .DB!.prepare("SELECT code, promotion_code FROM promotion_credits WHERE product = ? AND subscription = ?")
@@ -214,8 +202,8 @@ export async function promotionCredit(env: Env, product: Product, subscription: 
 }
 
 /**
- * Notes a sale that named a partner or a product and wasn't recorded, for the admin's page and the
- * weekly summary. Never throws: the note must not fail the webhook, which answers as it would have.
+ * Lists a sale that couldn't be credited, for the admin page and the weekly summary. Never throws,
+ * so it can't fail the webhook.
  */
 export async function noteUnrecorded(
   env: Env,
@@ -228,7 +216,7 @@ export async function noteUnrecorded(
   try {
     await env
       .DB!.prepare(
-        // Not a sale that is recorded: on one Stripe account, another product's endpoint may have taken it.
+        // Skip a sale already in the ledger: another product's endpoint may have recorded it.
         `INSERT INTO unrecorded (product, sale, reason, code, seen_at)
          SELECT ?1, ?2, ?3, ?4, ?5 WHERE NOT EXISTS (SELECT 1 FROM commissions WHERE id = ?2)
          ON CONFLICT (sale) DO UPDATE
@@ -242,13 +230,11 @@ export async function noteUnrecorded(
 }
 
 /**
- * Takes a sale off the list of those not recorded: whatever product's endpoint noted it, or only the
- * note `product`'s own endpoint left. Never throws, as noteUnrecorded doesn't.
+ * Takes a sale off the unrecorded list. With `product`, only that endpoint's own note is removed.
+ * Never throws.
  *
- * A sale's row is kept right by two rules, and nothing else clears one. Each delivery of a sale to a
- * product's endpoint first drops that product's own note, and writes it again only if it still refuses
- * the sale, so a note never outlives its reason. And a sale that reaches the ledger drops the note
- * whoever left it, since on a shared Stripe account that may have been another product's endpoint.
+ * Each delivery clears its endpoint's note and writes it again if the sale is still refused.
+ * Recording a sale clears the note whichever endpoint left it.
  */
 export async function clearUnrecorded(env: Env, sale: string, product?: Product): Promise<void> {
   try {
@@ -264,7 +250,7 @@ export async function clearUnrecorded(env: Env, sale: string, product?: Product)
 export type SaleOutcome =
   "recorded" | "self_referral" | "duplicate" | "unknown_code" | "inactive_partner" | "outside_window" | "no_program"
 
-/** The rows of one sale: its id, and "<id>:pay:<n>" from its second payment on. (";" is the character after ":".) */
+/** The rows of one sale: its id, then "<id>:pay:<n>" for further payments. (";" sorts right after ":".) */
 const SALE_ROWS_SQL = "(id = ?1 OR (id > ?1 || ':pay:' AND id < ?1 || ':pay;')) AND parent_id IS NULL"
 
 /** Splits a whole number of cents in proportion to weights. The parts add up to it exactly. */
@@ -290,9 +276,8 @@ export interface Worth {
 }
 
 /**
- * Works out a sale's commission and stores nothing. Asks Stripe for the payments if the event didn't
- * name them. A test referral goes through this too (rehearse in stripe/rehearsal.ts), so what it shows is what a
- * real sale would earn.
+ * Works out a sale's commission without storing it. Test referrals use this too, so they show what
+ * a real sale would earn.
  */
 export async function worthOf(sale: Sale, terms: ProductConfig["terms"], ownRateBps: number | null): Promise<Worth> {
   const payments = (await sale.findPayments?.()) ?? [
@@ -314,9 +299,8 @@ export async function worthOf(sale: Sale, terms: ProductConfig["terms"], ownRate
 }
 
 /**
- * Records a sale as one commission per payment. Nearly every sale has one. An
- * invoice settled by several gets a row for each, with its share of the sale,
- * so a refund or dispute of one payment touches only what that payment earned.
+ * Records a sale, with one row per payment. An invoice paid in several payments gets several rows,
+ * so a refund of one payment only affects its share.
  */
 export async function recordSale(env: Env, sale: Sale): Promise<SaleOutcome> {
   const outcome = await saveSale(env, sale)
@@ -353,8 +337,8 @@ async function saveSale(env: Env, sale: Sale): Promise<SaleOutcome> {
       : null,
   ])
 
-  // Reconcile even though the sale is recorded: a delivery that inserted the
-  // row and then failed is retried, and a refund may have arrived in between.
+  // Reconcile duplicates too: the first delivery may have failed after the insert, or a refund may
+  // have arrived since.
   if (existing.length) {
     const statements = existing.flatMap((r) => reconcileStatements(db, r.charge_id, r.payment_intent))
     if (statements.length) await db.batch(statements)
@@ -363,7 +347,7 @@ async function saveSale(env: Env, sale: Sale): Promise<SaleOutcome> {
   }
   if (!owner) {
     console.warn(`[partners] ${sale.product} sale ${sale.id} has unknown code "${sale.code}"; ignored`)
-    // A partner has a code only once approved; until then it is the one their application asked for.
+    // A code only exists once its partner is approved. Until then it is on their application.
     const applicant = await db
       .prepare("SELECT 1 FROM partners WHERE status = 'pending' AND requested_code = ? LIMIT 1")
       .bind(sale.code)
@@ -448,13 +432,11 @@ async function saveSale(env: Env, sale: Sale): Promise<SaleOutcome> {
 }
 
 /**
- * Reverses the customer's sales that fall outside the window. Stripe doesn't
- * deliver in order, so a 13th invoice can be recorded before the 1st, and only
- * the 1st shows where the window starts. A sale already paid out is taken back
- * with an adjustment row.
+ * Reverses the customer's sales that fall outside the window. Invoices can arrive out of order, so
+ * the 13th may be recorded before the 1st shows where the window starts. A sale already paid out
+ * gets an adjustment row instead.
  *
- * The sales are read after this one is stored, so two recorded at once can't
- * both miss each other.
+ * Runs after the sale is stored, so two recorded at once can't miss each other.
  */
 async function closeWindow(db: D1Database, sale: Sale): Promise<void> {
   if (!sale.customerRef || productConfig(sale.product)?.sale !== "subscription") return
@@ -466,8 +448,7 @@ async function closeWindow(db: D1Database, sale: Sale): Promise<void> {
     .bind(sale.product, sale.customerRef)
     .all<{ id: string; window_at: string; window_months: number | null; reversed_reason: string | null }>()
   const start = sales[0]?.window_at
-  // Each sale is held to the window it was recorded under, not today's terms.
-  // Sales already dealt with are skipped, so running this again changes nothing.
+  // Each sale keeps the window it was recorded under. Sales already handled are skipped.
   const outside = sales.filter(
     (s) =>
       s.window_months !== null &&
@@ -518,7 +499,7 @@ export interface ChargeUpdate {
   dispute?: { id: string; amount: number; status: string; at: number }
 }
 
-/** Stores what an event says about a charge and reconciles its commissions, in one transaction. */
+/** Stores what an event says about a charge and reconciles its commissions in one transaction. */
 export async function updateCharge(env: Env, update: ChargeUpdate): Promise<void> {
   const db = env.DB!
   const { refunded, dispute } = update
@@ -550,8 +531,8 @@ export async function updateCharge(env: Env, update: ChargeUpdate): Promise<void
       ? [
           db
             .prepare(
-              // Newer wins. Events from the same second can arrive in either
-              // order, so on a tie a final status (won, lost...) beats an open one.
+              // Newer wins. Events from the same second can arrive in either order, so a final
+              // status beats an open one.
               `INSERT INTO disputes (id, charge_id, amount, status, status_at) VALUES (?1, ?2, ?3, ?4, ?5)
                ON CONFLICT (id) DO UPDATE SET
                  amount = excluded.amount, status = excluded.status, status_at = excluded.status_at
@@ -575,11 +556,14 @@ export interface UnclearRefundTotal {
   charge: string
   /** The product of a sale on the charge. */
   product: Product
-  /** The second (unix) the report and the failed refund share. Null: it is the charge's amount that isn't known. */
+  /**
+   * The second (unix) shared by the report and the failed refund. Null if the charge's amount is
+   * what's missing.
+   */
   at: number | null
 }
 
-/** A failed refund shares a second with charge `c`'s last report, so its refund total is a guess. */
+/** A failed refund in the same second as charge `c`'s last report, so its refund total is a guess. */
 const tiedFailure = (c: string) =>
   `EXISTS (SELECT 1 FROM refund_failures tf
      WHERE tf.charge_id = ${c}.id AND tf.failed_at = ${c}.refunded_at AND tf.created <= ${c}.refunded_at)`
@@ -591,16 +575,13 @@ const onUnclearCharge = (m: string) =>
        AND ${tiedFailure("uc")})`
 
 /**
- * Charges whose refund total rests on the guess in TARGETS: a failed refund
- * shares a second with the last report, so the report may or may not count
- * it, and only Stripe can say. Also charges under a dispute whose amount no
- * event has given, so the disputed share rests on the guess in TARGETS. A
- * one-time sale's payment is all its own, so there it is no guess. Charges
- * with no sale are left out.
+ * Charges whose state is partly guessed (see TARGETS), to be checked with Stripe:
+ * - a failed refund shares a second with the last report, which may or may not count it
+ * - a dispute is open or lost and no event has given the charge's amount. One-time sales are
+ * exempt, since the payment covers nothing else.
  *
- * With no charge named, this is the daily run's next batch: the charges it
- * has waited longest to ask about, marked as asked. A charge Stripe can't
- * answer for goes to the back, so it never keeps the run from the others.
+ * With no charge named, returns the daily run's next batch, longest unasked first, and marks them
+ * as asked. A charge Stripe can't answer for goes to the back of the queue.
  */
 export async function unclearRefundTotals(
   env: Env,
@@ -629,7 +610,7 @@ export async function unclearRefundTotals(
   return results
 }
 
-/** A refund failed or was cancelled, so the money stayed with us and the commission comes back. */
+/** A refund failed or was cancelled, so the commission comes back. */
 export async function recordRefundFailure(
   env: Env,
   refund: { id: string; chargeId: string; amount: number; created: number; failedAt: number },
@@ -648,9 +629,9 @@ export async function recordRefundFailure(
 }
 
 /**
- * CTEs shared by the reconcile statements: the charge, and what each sale on
- * it should earn now. Refunds, and disputes that are open or lost, each take off their share of the
- * charge. Inquiries (warning_*), won and prevented disputes leave the money with us.
+ * CTEs shared by the reconcile statements: the charge, and what each sale on it should earn now.
+ * Refunds and open or lost disputes each take off their share. Inquiries (warning_*) and won or
+ * prevented disputes take nothing.
  */
 const TARGETS = `
   c AS (
@@ -707,22 +688,16 @@ const TARGETS = `
   )`
 
 /**
- * Brings every sale on a charge in line with its refunds and dispute. It
- * recomputes from the charge's stored state, so the order and number of
- * Stripe's events don't matter. Callers run the statements in one batch (one
- * transaction), so nothing changes between computing and writing.
+ * Brings every sale on a charge in line with its refunds and disputes. Everything is recomputed
+ * from the stored charge, so events can arrive in any order and more than once. Run the statements
+ * in one batch.
  *
- * - Not yet paid out: the row's amount and state are set from the charge.
- *   Earning nothing reverses it; earning again (a dispute won, a refund that
- *   failed) returns it to held, or to payable if the hold is over.
- * - Paid out: the difference goes on a new adjustment row, '<id>:adj:<n>',
- *   that nets against the partner's next payout. The row is written as
- *   payable, not held: a held clawback would stay out of the payable balance
- *   until the next sweep, and a payout recorded before then would pay money
- *   already taken back.
- * - Refund total a guess (see unclearRefundTotals): nothing the charge earns
- *   is payable. Payable rows go back to held, and sweep leaves them there
- *   until Stripe's own total is stored.
+ * - Not paid out: the row's amount and state are updated. Earning nothing reverses it; earning
+ * again returns it to held, or to payable if the hold is over.
+ * - Paid out: the difference goes on an adjustment row, '<id>:adj:<n>'. It is payable at once,
+ * because a held clawback would be missed by a payout made before the next sweep.
+ * - Refund total a guess (see unclearRefundTotals): payable rows go back to held until Stripe's own
+ * total is stored.
  */
 function reconcileStatements(
   db: D1Database,
@@ -811,23 +786,19 @@ export type PayoutResult =
   /** balanceCents is set when the balance isn't the one expected: what it is now. */
   | { ok: false; error: string; balanceCents?: number }
 
-/** The plan on the two rows that carry the difference between a payment sent and the balance it met. */
+/** The plan on the two rows that record a payment differing from the balance. */
 export const PAYOUT_DIFFERENCE = "Payout difference"
 
 /**
- * Records a payout already sent through PayPal: all the partner's payable
- * rows in that currency become paid under one payout. The sum and the update
- * share a transaction, so a row that turns payable meanwhile is in both or in
- * neither.
+ * Records a payout already sent through PayPal, marking all the partner's payable rows in that
+ * currency paid. The sum and the update share a transaction.
  *
- * `expectedCents` is the balance the admin saw. If it has changed, nothing is
- * recorded, unless `sent` says that amount has already gone out. Then the
- * payout is recorded as sent, and the difference goes on two rows that net to
- * nothing: one in the payout, so its rows add up to what was paid, and its
- * opposite left payable, so the next payout is smaller or larger by it.
+ * `expectedCents` is the balance the admin saw. If it has changed, nothing is recorded unless
+ * `sent` says the money has gone. Then the difference goes on two rows that cancel out: one in this
+ * payout, so its rows add up, and its opposite left payable, so the next payout corrects it.
  *
- * `fileAt` says the payout is the partner's payment in the PayPal file made then, which is marked recorded with it.
- * Nothing is recorded unless that payment is still waiting, at this amount: so not a second time.
+ * `fileAt` marks the payout as the partner's payment in the PayPal file made then. It is refused
+ * unless that payment is still waiting at this amount, so it can't be recorded twice.
  */
 export async function recordPayout(
   env: Env,
@@ -844,8 +815,7 @@ export async function recordPayout(
   const stamp = now()
   const balance =
     "SELECT SUM(amount_cents) FROM commissions WHERE partner_id = ?2 AND currency = ?3 AND state = 'payable'"
-  // The rows hang off one of the partner's sales as adjustments. A pair nets
-  // to nothing, so the sale's own total is as it was.
+  // Both rows hang off one of the partner's sales. They cancel out, so its total is unchanged.
   const difference = (sign: "" | "-", state: "paid" | "payable") =>
     db
       .prepare(
@@ -892,7 +862,7 @@ export async function recordPayout(
         )
         .bind(id, stamp, partnerId, currency),
       ...(fileAt ? [db.prepare(FILE_ROW.paid).bind(id, partnerId, currency, fileAt)] : []),
-      // The payable row first: once the paid one is in, the payout's rows add up and the difference reads as none.
+      // Payable row first: after the paid one is in, the difference would compute as zero.
       ...(sent ? [difference("-", "payable"), difference("", "paid")] : []),
     ])
   } catch (err) {

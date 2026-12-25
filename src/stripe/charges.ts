@@ -7,11 +7,9 @@ import { readCharge } from "./api"
 import { AMOUNT_UNKNOWN } from "./outcomes"
 
 /**
- * Replaces the ledger's guesses at refund totals and disputed shares (see unclearRefundTotals)
- * with what Stripe says. A webhook passes its charge and product, and an error
- * Stripe may recover from is thrown so the event is redelivered. The daily run
- * passes neither and takes the next batch of charges still unclear, which is
- * how a key added or fixed later takes effect.
+ * Replaces guessed refund totals and disputed shares (see unclearRefundTotals) with Stripe's own.
+ * For a webhook's charge, errors are thrown so the event is redelivered. The daily run names no
+ * charge and works through those still unclear, so a key added later takes effect.
  */
 export async function settleRefundTotals(env: Env, only?: { charge: string; product: Product }): Promise<void> {
   for (const unclear of await unclearRefundTotals(env, only?.charge ?? null)) {
@@ -34,13 +32,12 @@ async function settleRefundTotal(env: Env, product: Product, chargeId: string, t
   if (!key) {
     return console.warn(`[stripe:${product}] ${guess}. Set ${keyName} (Charges read) to have it read from Stripe.`)
   }
-  // Stripe's answer is dated when it was asked for, so a report that arrives
-  // meanwhile is newer and wins. To count as newer than the shared second
-  // itself, the question has to be asked after that second is over.
+  // The answer is dated when it was asked for, and has to be newer than the shared second to
+  // replace it.
   const msLeft = tiedAt === null ? 0 : (tiedAt + 1) * 1000 - Date.now()
   if (msLeft > 0) await new Promise((done) => setTimeout(done, msLeft))
   const read = await readCharge(key, chargeId)
-  // Asking again would get the same answer. The daily run asks again anyway, in case the key is fixed.
+  // Don't throw, since a retry would get the same answer. The daily run asks again.
   if ("refused" in read) {
     return console.error(
       `[stripe:${product}] ${guess}, and ${keyName} can't read the charge (Stripe returned ${read.refused})`,
@@ -50,12 +47,9 @@ async function settleRefundTotal(env: Env, product: Product, chargeId: string, t
 }
 
 /**
- * Records a dispute. Its event gives the disputed amount but not the charge's, and a subscription payment can
- * pay several invoices, so what this one was paid doesn't tell either: the charge is read from Stripe. If the
- * key can't read it, the ledger goes by the sales it has on that payment, and the daily run asks again (see
- * settleRefundTotals). A one-time sale's payment is all its own.
- *
- * Returns the outcome. One that rests on that guess isn't stored, so resending the event asks again too.
+ * Records a dispute. The event doesn't give the charge's full amount, and one subscription payment
+ * can cover several invoices, so the charge is read from Stripe. If that fails, the share is
+ * guessed from the sales on the payment and the daily run asks again.
  */
 export async function recordDispute(
   env: Env,
@@ -83,7 +77,7 @@ export async function recordDispute(
     }
   }
   await updateCharge(env, { ...update, refunded })
-  // The dispute is on record, so nothing disputed is paid out meanwhile. The redelivery asks again.
+  // The dispute is stored, so nothing disputed is paid out while the event is retried.
   if (failure) throw failure
   if (!problem) return "charge updated"
   console.warn(

@@ -1,8 +1,6 @@
 /**
- * Cloudflare Access in front of /admin. Access handles the login; the Worker
- * still verifies the token Access adds to each request
- * (Cf-Access-Jwt-Assertion), so admin stays closed if the Access application
- * is removed, scoped to the wrong path, or bypassed.
+ * Cloudflare Access in front of /admin. The Worker verifies Access's token itself, so admin stays
+ * closed if the Access application is removed or misconfigured.
  *
  * https://developers.cloudflare.com/cloudflare-one/identity/authorization-cookie/validating-json/
  */
@@ -20,7 +18,7 @@ interface Jwk {
 }
 
 const CERTS_TTL_MS = 60 * MINUTE_MS
-/** Minimum gap between refreshes forced by an unknown kid, so made-up kids can't make every request refetch. */
+/** Minimum gap between refreshes forced by an unknown kid, so made-up kids can't cause constant refetching. */
 const CERTS_MIN_REFRESH_MS = MINUTE_MS
 let certsCache: { domain: string; at: number; keys: Jwk[] } | null = null
 
@@ -44,7 +42,7 @@ async function certs(domain: string, refresh: boolean): Promise<Jwk[]> {
   return keys
 }
 
-/** Imported keys by kid and key material, so requests don't re-import the signing key each time. */
+/** Imported keys, by kid and key material. */
 const keyCache = new Map<string, Promise<CryptoKey>>()
 
 function importKey(jwk: Jwk): Promise<CryptoKey> {

@@ -12,7 +12,7 @@ export function termsText(t: Terms): string {
   const share = `${percent(t.rate_bps)} of what the customer pays, before tax`
   const hold = `Each commission is held ${t.hold_days} days before it can be paid out.`
   const note = product?.termsNote ? ` ${product.termsNote}` : ""
-  // A product removed from the config has no sale kind; go by whether its terms have a month limit.
+  // A product removed from the config has no sale kind, so go by its month limit.
   const subscription = product ? product.sale === "subscription" : t.months !== null
   if (!subscription)
     return `${name}: ${share}, once, on each ${product?.item ? `${product.item} sold` : "sale"}. ${hold}${note}`
@@ -24,9 +24,8 @@ export function termsText(t: Terms): string {
 }
 
 /**
- * The terms every product shares, with the payout minimum in each currency the
- * partner earns in. With no currencies (the public page, or a partner with no
- * sales yet) the US dollar minimum is given as an example.
+ * The terms every product shares, with the minimum payout in each currency the partner earns in, or
+ * in US dollars as an example if there are none.
  */
 export function commonTerms(currencies: string[]): string[] {
   const minima = currencies.map((c) => money(minimumPayout(c), c))

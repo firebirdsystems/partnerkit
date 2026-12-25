@@ -21,11 +21,11 @@ import { TOKEN_PATTERN, base64urlBytes } from "./tokens"
 
 /** How long a site's keys are kept. A key the site has withdrawn works here for this long. */
 export const KEYS_TTL_MS = 10 * MINUTE_MS
-/** Minimum gap between refreshes forced by an unknown kid, so made-up kids can't make every request refetch. */
+/** Minimum gap between refreshes forced by an unknown kid, so made-up kids can't cause constant refetching. */
 const KEYS_MIN_REFRESH_MS = MINUTE_MS
-/** The longest a request may still have to live. A site makes one for each call, so it needs no more. */
+/** The longest a request may still have to live. Sites sign a new one for each call. */
 export const MAX_LIFE_MS = 5 * MINUTE_MS
-/** After a failed fetch, how long before a site's keys are asked for again: anyone can name an allowed site. */
+/** How long to wait before asking for a site's keys again after a failure. */
 export const KEYS_RETRY_MS = 10 * 1000
 const MAX_KEYS_BYTES = 64 * 1024
 
@@ -99,10 +99,7 @@ export interface SiteRequest {
   grant: string | null
 }
 
-/**
- * The signed request, or why there is none: "refused" if it isn't a good one from an allowed
- * site, "unreachable" if the site's keys couldn't be fetched, which is no fault of the request.
- */
+/** The verified request, or "refused", or "unreachable" if the site's keys couldn't be fetched. */
 export async function siteRequest(req: Request): Promise<SiteRequest | "refused" | "unreachable"> {
   const token = BEARER.exec(req.headers.get("Authorization") ?? "")?.[1]
   if (!token) return "refused"
@@ -116,7 +113,7 @@ export async function siteRequest(req: Request): Promise<SiteRequest | "refused"
     return "refused"
   }
   if (header.alg !== "ES256" || typeof header.kid !== "string") return "refused"
-  // Before any fetch, so a stranger can't make the service fetch an address of their choosing.
+  // Checked before any fetch, so a stranger can't choose what address we fetch.
   const site = claims.iss
   if (typeof site !== "string" || !connectSites().includes(site)) return "refused"
 

@@ -37,8 +37,8 @@ export async function handleFeed(req: Request, env: Env, ctx: ExecutionContext):
   const revoking = req.method === "DELETE" && url.pathname === "/feed/v1/token"
   if (req.method !== "GET" && !revoking) return json({ error: "Method not allowed." }, 405)
   const tooMany = () => json({ error: "Too many requests." }, 429)
-  // Bad tokens are limited per IP and valid ones per token, so partners polled
-  // by one aggregator from one address don't share a budget.
+  // Bad tokens are limited per IP and valid ones per token, so partners polled by the same
+  // aggregator don't share a limit.
   const refuse = async () =>
     (await underRateLimit(env.FEED_LIMITER, `ip:${clientIp(req)}`)) ? unauthorized() : tooMany()
 
@@ -54,8 +54,7 @@ export async function handleFeed(req: Request, env: Env, ctx: ExecutionContext):
     .first<{ partner_id: number; last_used_at: string | null }>()
   if (!partner) return refuse()
   const headers = { "Cache-Control": "no-store" }
-  // Revoking comes before the token's rate limit, so someone exhausting a
-  // stolen token can't stop its holder from revoking it.
+  // Before the rate limit, so exhausting a stolen token can't stop its owner revoking it.
   if (revoking) {
     await env.DB.prepare("UPDATE feed_tokens SET revoked_at = ? WHERE token_hash = ? AND revoked_at IS NULL")
       .bind(now(), hash)
@@ -80,7 +79,7 @@ export async function handleFeed(req: Request, env: Env, ctx: ExecutionContext):
   return json({ error: "Not found." }, 404)
 }
 
-/** The summary for a site's signed request, if the partner it names a grant of has approved it. */
+/** The summary for a site's signed request, if the partner approved its grant. */
 async function grantFeed(
   req: Request,
   env: Env,
@@ -169,9 +168,8 @@ async function commissions(
   const after = cursor === null ? undefined : readCursor(cursor)
   if (after === null) return { error: "cursor isn't one this feed gave out." }
 
-  // Take the time before the read. A writer stamps updated_at before its write
-  // commits, so a row stamped just before this can commit after the read.
-  // next_since reaches back far enough for the next pull to pick it up.
+  // Take the time before the read. A row can be stamped now and committed after the read, so
+  // next_since reaches back far enough to catch it.
   const at = Date.now()
   const generatedAt = new Date(at).toISOString()
   const nextSince = new Date(at - SINCE_MARGIN_MS).toISOString()

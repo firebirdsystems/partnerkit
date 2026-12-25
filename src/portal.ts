@@ -42,7 +42,10 @@ const LINK_PATH = new RegExp(`^/portal/login/(${TOKEN_PATTERN})$`)
 const CONNECT_PATH = new RegExp(`^/portal/connect/(${TOKEN_PATTERN})$`)
 const REFERRAL_PATH = /^\/portal\/referrals\/(c_[0-9a-f]{16})$/
 const LOGIN_LINK_TTL = 15 * MINUTE_MS
-/** Minimum gap between sign-in emails. Under LOGIN_LINK_TTL, so a working link is always in the inbox. */
+/**
+ * Minimum gap between sign-in emails. Shorter than LOGIN_LINK_TTL, so there is always a working
+ * link in the inbox.
+ */
 const SIGN_IN_EMAIL_GAP = 5 * MINUTE_MS
 /** How long the link confirming a new sign-in email works. */
 const EMAIL_CHANGE_TTL = 1 * DAY_MS
@@ -199,9 +202,7 @@ async function requestLink(req: Request, env: Env, ctx: ExecutionContext, url: U
       status: 429,
     })
   }
-  // The lookup and the email run after the response, so neither the page nor its
-  // timing reveals who is a partner. The gap between emails only spares the
-  // partner's inbox: anyone can type their address, so it must never lock them out.
+  // Runs after the response, so neither the page nor its timing reveals who is a partner.
   runAfterResponse(ctx, "[portal] sign-in link", async () => {
     const p = await env
       .DB!.prepare("SELECT id, name, email FROM partners WHERE email = ? AND status = 'active'")
@@ -257,10 +258,9 @@ async function useLink(env: Env, ctx: ExecutionContext, token: string): Promise<
   if (!link) return expired()
   const changed = link.new_email !== null && link.new_email !== link.email
 
-  // Spend the link, apply any email change and start the session in one
-  // transaction. The later statements act only if this request spent the link:
-  // the spend records this request's random session hash, so two simultaneous
-  // requests can't both match it.
+  // Spend the link, change the email and start the session in one transaction. The spend records
+  // this request's session hash and the later statements check for it, so of two simultaneous
+  // requests only one succeeds.
   const spentBy = "SELECT partner_id FROM login_links WHERE token_hash = ?2 AND spent_by = ?3"
   let results
   try {
@@ -275,10 +275,7 @@ async function useLink(env: Env, ctx: ExecutionContext, token: string): Promise<
             db
               .prepare(`UPDATE partners SET email = ?4 WHERE id = (${spentBy})`)
               .bind(stamp, hash, session.hash, link.new_email),
-            // The old mailbox may be compromised, so end every other session and
-            // void every other link, including pending email changes that could
-            // switch it back. Feed tokens are revoked too: whoever held the old
-            // mailbox could have made one, and its notice went there.
+            // The old mailbox may be compromised, so end every other session, link and feed token.
             ...revokeAccess(db, link.partner_id, {
               feedAt: stamp,
               keepLink: hash,
@@ -337,8 +334,8 @@ async function logout(req: Request, env: Env): Promise<Response> {
 // ---- Pages ----
 
 /**
- * Two rows under Earned, saying how much of it came from new customers and how much from renewals.
- * For a subscription, and for any product that has earned on a customer's later payment.
+ * How much of Earned came from new customers and how much from renewals. Shown for subscriptions,
+ * and for any product with renewals.
  */
 function earnedSplit(t: Terms, s: ProductSummary): string[][] {
   const subscription = productConfig(t.product)?.sale === "subscription"
@@ -483,11 +480,7 @@ ${table(["Date", "Product", "Plan", "Amount", "State", ""], rows.map(referralCel
   )
 }
 
-/**
- * How one commission was worked out: the amount it is a share of, the rate, and everything that
- * has changed it since. Nothing here names the customer, and the tax they paid is left out, since
- * it would say where they are.
- */
+/** Never names the customer. Leaves out the tax they paid, which would show where they are. */
 async function referralPage(env: Env, partner: SessionPartner, id: string): Promise<Response> {
   const r = await referralDetail(env, partner.id, id)
   if (!r) return new Response("Not found", { status: 404 })
@@ -550,9 +543,9 @@ async function payoutsCsv(env: Env, partner: SessionPartner, url: URL): Promise<
   )
 }
 
-/** Live feed tokens per partner: enough for a script, a dashboard or two, and a spare to rotate. */
+/** Live feed tokens per partner. */
 export const MAX_FEED_TOKENS = 10
-/** Tokens a partner can create per day, revoked ones included. Each one emails the contact address. */
+/** Tokens a partner can create per day, revoked ones included. Each one sends an email. */
 export const FEED_TOKENS_PER_DAY = 20
 const FEED_TOKEN_LABEL_MAX = 40
 
@@ -611,10 +604,7 @@ ${await connectSection(env, origin, partner)}`,
   )
 }
 
-/**
- * Name and PayPal email change immediately. A new sign-in email takes effect only
- * when the link sent to it is used, which proves the partner can read it.
- */
+/** Name and PayPal email change at once. A new sign-in email takes effect when the link sent to it is used. */
 async function saveAccount(
   env: Env,
   ctx: ExecutionContext,
@@ -625,14 +615,10 @@ async function saveAccount(
   const fields = partnerFields(field)
   if (!fields) return back("/portal/account", "err", PARTNER_FIELDS_HELP)
   const { name, email, paypal } = fields
-  // A new PayPal email is not paid for a week (the admin payouts page holds it),
-  // and both the contact address and the admin are told, so a stolen session
-  // can't redirect a payout unnoticed. The replaced address is kept for the admin
-  // to restore; over several changes in one hold, it stays the one from before the hold.
-  //
-  // Whether the address changed is decided against the row as it is when
-  // written, not as this request read it: the admin may have restored the old
-  // address in between, and putting the new one back must start a hold again.
+  // A new PayPal email is held for a week, and the partner and admin are told, so a stolen session
+  // can't redirect a payout unnoticed. The address from before the hold is kept for the admin to
+  // restore. Compare with the row as it is when written, because the admin may have just restored
+  // it.
   const stamp = now()
   const saved = await env
     .DB!.prepare(
@@ -671,10 +657,8 @@ async function saveAccount(
   }
   if (email === partner.email) return back("/portal/account", "msg", "Saved.")
 
-  // Each change emails an address the partner chose, so they are capped per day;
-  // otherwise the form is a way to mail anyone. One statement checks and records
-  // the request, so concurrent requests can't exceed the cap. A request counts
-  // whether or not mail is sent, so the cap doesn't reveal who is a partner.
+  // Capped per day, or the form could be used to email anyone. Requests that send nothing count
+  // too, so the cap doesn't reveal who is a partner.
   const tooMany = () =>
     back(
       "/portal/account",
@@ -697,8 +681,7 @@ async function saveAccount(
   ])
   if (counted.changes === 0) return tooMany()
   const sentMsg = `Saved. To make ${email} your sign-in email, open the link we just sent there (within 24 hours).`
-  // An address another partner uses gets no mail but the same answer, so the
-  // form doesn't reveal who is a partner.
+  // Same answer but no email, so the form doesn't reveal who is a partner.
   if (taken) return back("/portal/account", "msg", sentMsg)
   runAfterResponse(
     ctx,
@@ -711,10 +694,7 @@ async function saveAccount(
   return back("/portal/account", "msg", sentMsg)
 }
 
-/**
- * Creates a feed token. Live token names are unique per partner (by index), so
- * resubmitting the form by reloading the page that showed the token can't create a second one.
- */
+/** Live token names are unique per partner, so reloading the page can't create a second one. */
 async function newFeedToken(env: Env, origin: string, partner: SessionPartner, given: string): Promise<Response> {
   const label = given.replace(/\s+/g, " ").trim()
   // Reject control and format characters: a zero-width one would let two names look identical.
@@ -724,8 +704,8 @@ async function newFeedToken(env: Env, origin: string, partner: SessionPartner, g
   const { token, hash } = await newToken()
   const at = Date.now()
   try {
-    // One statement counts and inserts, so concurrent requests can't exceed
-    // either cap, and re-checks the session.
+    // One statement counts, checks the session and inserts, so concurrent requests can't exceed a
+    // cap.
     const made = await env
       .DB!.prepare(
         `INSERT INTO feed_tokens (token_hash, partner_id, created_at, label) SELECT ?1, ?2, ?3, ?4
@@ -769,10 +749,9 @@ async function newFeedToken(env: Env, origin: string, partner: SessionPartner, g
     }
     throw err
   }
-  // A token reads the partner's earnings until revoked and outlives the session
-  // that made it, so the contact address is told of each one, and the token is
-  // deleted if that email can't be sent. The name is left out of the email: it
-  // is free text from the form and would arrive under the program's name.
+  // A token outlives the session that made it, so the partner is told, and the token is deleted if
+  // that email fails. The token's name is left out because it is free text and the email comes from
+  // the program.
   const told = await sendEmail(
     env,
     accountChangedEmail(
@@ -796,7 +775,7 @@ async function newFeedToken(env: Env, origin: string, partner: SessionPartner, g
   return accountPage(env, origin, partner, "", { token, label })
 }
 
-/** Revokes one live token, identified by a prefix of its stored hash, which reveals nothing about the token. */
+/** Revokes one live token, found by a prefix of its stored hash. */
 async function revokeFeedToken(env: Env, partner: SessionPartner, ref: string): Promise<Response> {
   const revoked = /^[0-9a-f]{16}$/.test(ref)
     ? await env

@@ -1,10 +1,9 @@
 /**
- * Test referrals: what is seen of a made-up partner's code on its way from a link to a commission.
- * The admin's Test page (admin/test.ts) starts one and shows it; the webhook (stripe/webhook.ts) and the
- * code lookup (lookup.ts) note what reaches them.
+ * Test referrals: following a made-up partner's code from a link to a commission. The admin's Test
+ * page (admin/test.ts) shows what the webhook and the code lookup note here.
  *
- * A test's code is never a partner's, and nothing about a test is written to the ledger. Noting
- * never throws: evidence must not change what Stripe or a product's site is answered.
+ * Nothing is written to the ledger. Noting never throws, so a test can't change what Stripe or a
+ * product's site is answered.
  */
 
 import type { Product, ProductConfig } from "./config"
@@ -14,13 +13,13 @@ import { DAY_MS, now } from "./time"
 
 /** Long enough for a site that puts a signup between the link and the checkout. */
 export const TEST_DAYS = 7
-/** The sales without the test's code that a test keeps, the newest ones, so a busy product can't fill the table. */
+/** How many sales without the test's code a test keeps, newest first. */
 export const MAX_UNCODED = 20
 
 const TEST_CODE = /^test-[a-z0-9]{10}$/
 /**
- * Whether a code has the shape of a test's, so that any other costs no query. The shape is kept for tests: no
- * partner is given such a code. One from before that rule may still have it, and startTest passes it over.
+ * Whether a code has the shape of a test's, checked first to save a query. Partners can't be given
+ * one, but may have one from before that rule, which startTest avoids.
  */
 export const maybeTestCode = (code: string) => TEST_CODE.test(code)
 
@@ -43,13 +42,19 @@ export type TestStep =
   | "test_mode"
   /** A signed event. ref: 'sale' for one a sale comes in, or 'other'. detail: its type. */
   | "event"
-  /** A new customer's sale without the test's code. ref: its Stripe id. detail: what it had instead, an Uncoded. */
+  /** A sale without the test's code. ref: its Stripe id. detail: an Uncoded. */
   | "uncoded"
-  /** A sale with the test's code, as its last delivery left it. ref: its Stripe id. JSON: SaleSeen, and `at`: when it was made, in Unix seconds. */
+  /**
+   * A sale with the test's code, as last delivered. ref: its Stripe id. JSON: SaleSeen, and `at` in
+   * Unix seconds.
+   */
   | "sale"
-  /** Another product's endpoint takes a sale with the test's code. ref: "<product>:<sale>". detail: the sale. */
+  /**
+   * A sale with the test's code that another product's endpoint takes. ref: "<product>:<sale>".
+   * detail: the sale.
+   */
   | "taken"
-  /** The partner's promotion code a subscription started with. ref: the subscription. JSON: PromotionCredit. */
+  /** The promotion code a subscription started with. ref: the subscription. JSON: PromotionCredit. */
   | "promotion"
 
 /** No code, something that is nobody's code, or the code of a test that has ended. */
@@ -69,7 +74,7 @@ export type SaleSeen =
   | { state: "failed"; reason: string }
   /** Taken, but nothing was paid. */
   | { state: "free" }
-  /** Taken, but a partner's promotion code on it counts ahead of the link, so it doesn't show what the link earns. */
+  /** A partner's promotion code took priority over the link, so the test says nothing about the link. */
   | { state: "promotion"; promotionCode: string }
   /** Taken, and the commission worked out. */
   | { state: "worked"; worked: WorkedOut }
@@ -119,7 +124,7 @@ const newCode = () => {
 /** Starts a test of a product, ending the one before. */
 export async function startTest(env: Env, product: Product): Promise<string> {
   const db = env.DB!
-  // Not a code a partner has, from before the shape was kept for tests: a sale with it would be taken for the test's.
+  // Avoid codes that partners were given before the shape was reserved.
   let code = newCode()
   while (await db.prepare("SELECT 1 FROM codes WHERE code = ?").bind(code).first()) code = newCode()
   const at = now()
@@ -173,8 +178,8 @@ export interface TestSale {
 const inconclusive = ({ state }: SaleSeen) => state === "free" || state === "promotion"
 
 /**
- * The newest, so that a change that breaks things shows; but an inconclusive one takes nothing away from
- * one that worked just before it. Null if none has arrived. `events` are newest first.
+ * The newest sale, so a change that breaks things shows. An inconclusive one doesn't hide one that
+ * worked. `events` are newest first.
  */
 export function testSale(events: TestEvent[]): TestSale | null {
   const sales = events
@@ -184,7 +189,7 @@ export function testSale(events: TestEvent[]): TestSale | null {
       const takers = events.filter((t) => t.step === "taken" && t.detail === e.ref).map((t) => t.ref.split(":")[0])
       return { id: e.ref, seen, at, takers }
     })
-    // By when they were made: Stripe goes on resending an old one that failed, after a new one worked.
+    // By when the sale was made, because Stripe keeps resending old ones that failed.
     .sort((a, b) => b.at - a.at)
   const newest = sales[0] ?? null
   if (!newest || !inconclusive(newest.seen) || newest.takers.length) return newest
@@ -200,12 +205,12 @@ export interface Note {
 
 type Where = { product: Product } | { code: string }
 
-/** The open test that `where` finds, as a subquery, if there is one. ?1 is the product or code and ?2 the time. */
+/** Subquery for the open test that `where` finds. ?1 is the product or code, ?2 the time. */
 const openTest = (where: Where) =>
   `SELECT code FROM test_runs WHERE ${"product" in where ? "product" : "code"} = ?1 AND closed_at IS NULL AND expires_at > ?2`
 const key = (where: Where) => ("product" in where ? where.product : where.code)
 
-/** Notes a thing in the open test, if there is one. No query first, since the webhook does this for every event. */
+/** Adds a note to the open test, if any. A single statement, because this runs for every event. */
 const note = (env: Env, where: Where, { step, ref = "", detail = "" }: Note): D1PreparedStatement =>
   env
     .DB!.prepare(
@@ -236,7 +241,7 @@ export const noteForTest = (env: Env, code: string, seen: Note[]) =>
 export const badSignature = (env: Env, product: Product) =>
   write(env, () => [note(env, { product }, { step: "signature" })])
 
-/** A signed event reached a product's endpoint, so its secret is right. `acted` is false for a test-mode event left alone. */
+/** A signed event arrived, so the secret is right. `acted` is false for an ignored test-mode event. */
 export const eventHeard = (
   env: Env,
   product: Product,
@@ -255,7 +260,7 @@ export const eventHeard = (
     ),
   ])
 
-/** A new customer's sale without the test's code: the code it had instead, or null if there is nothing to say of it. */
+/** A sale without the test's code: the code it had instead, or null if it isn't relevant. */
 export const uncodedSale = (env: Env, product: Product, sale: string, had: Uncoded | null) =>
   write(env, () =>
     had === null
@@ -276,10 +281,7 @@ export const uncodedSale = (env: Env, product: Product, sale: string, had: Uncod
 export const saleSeen = (env: Env, run: TestRun, sale: string, at: number, seen: SaleSeen) =>
   noteForTest(env, run.code, [{ step: "sale", ref: sale, detail: JSON.stringify({ at, ...seen }) }])
 
-/**
- * The partner's promotion code a subscription bought in a test started with, kept as promotion_credits keeps
- * a real one's: only its first invoice, once read, sets or drops it, and the later ones go by it.
- */
+/** The test's equivalent of promotion_credits: set or dropped by the first invoice, used by later ones. */
 export async function testPromotion(env: Env, run: TestRun, subscription: string): Promise<PromotionCredit | null> {
   const row = await env
     .DB!.prepare("SELECT detail FROM test_events WHERE code = ? AND step = 'promotion' AND ref = ?")
@@ -295,7 +297,7 @@ export const keepTestPromotion = (env: Env, run: TestRun, subscription: string, 
       : forget(env, { code: run.code }, "promotion", subscription),
   ])
 
-/** A sale with the test's code reached another product's endpoint, which would record it, or not. */
+/** A sale with the test's code reached another product's endpoint, which would or wouldn't take it. */
 export const saleElsewhere = (env: Env, run: TestRun, sale: string, product: Product, taken: boolean) => {
   const ref = `${product}:${sale}`
   return write(env, () => [
@@ -305,10 +307,10 @@ export const saleElsewhere = (env: Env, run: TestRun, sale: string, product: Pro
   ])
 }
 
-/** Of these products, the ones with no test whose sale was taken and no sale recorded. Empty if that can't be read. */
+/** The products with no sale recorded and no test that worked. Empty if that can't be read. */
 export async function untested(env: Env, products: Product[]): Promise<Product[]> {
   try {
-    // CASE, because SQLite may otherwise read the detail before the step, and only a sale's is JSON for certain.
+    // CASE, because SQLite may evaluate the detail before the step, and only a sale's is JSON.
     const { results } = await env
       .DB!.prepare(
         `SELECT p.value AS product FROM json_each(?) p

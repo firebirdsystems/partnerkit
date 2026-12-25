@@ -1,12 +1,11 @@
 /**
- * What the program has paid out in all, for the public to see. Off unless the
- * config sets showTotals. The figures must not give away what any one partner
- * was paid, and anyone can compare them from one month to the next. So:
+ * What the program has paid out in all, for the public. Off unless the config sets showTotals.
+ * Comparing one month with the next must not reveal what one partner was paid, so:
  *
- *   - payouts are added in batches of whole months, each currency on its own,
- *     and a batch waits until it holds payouts to MIN_PARTNERS partners
- *   - a month counts only from a day after it ends (see SETTLE_MS)
- *   - amounts are rounded down to two figures: 12,840 is "at least 12,000"
+ * - payouts are added in batches of whole months, per currency, once they cover MIN_PARTNERS
+ * partners
+ * - a month counts only from a day after it ends (see SETTLE_MS)
+ * - amounts are rounded down to two figures: 12,840 is "at least 12,000"
  */
 
 import { program } from "./config"
@@ -19,9 +18,8 @@ import { DAY_MS, now } from "./time"
 export const MIN_PARTNERS = 5
 
 /**
- * A payout is stamped before it is written, so one from the last moments of a
- * month can land just after it. If the month were already published, that one
- * payout would show as the difference. By a day later, every write is in.
+ * A payout is stamped before it is written, so one from a month's last moments can land after it
+ * ends. Publishing too early would then show that one payout as the difference.
  */
 const SETTLE_MS = DAY_MS
 
@@ -82,7 +80,7 @@ function batched(rows: MonthPaid[]): Totals | null {
 // Payouts in a settled month don't change, so each Worker instance reads them once a month.
 const known = new WeakMap<D1Database, { month: string; totals: Totals | null }>()
 
-/** Null when the config doesn't show them, there is too little to show, or the database can't be read. */
+/** Null if the config doesn't show them, there is too little to show, or the read fails. */
 export async function publicTotals(env: Env): Promise<Totals | null> {
   if (!program().showTotals || !env.DB) return null
   const month = monthStart(new Date(Date.parse(now()) - SETTLE_MS))

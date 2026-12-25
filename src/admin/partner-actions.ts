@@ -18,8 +18,8 @@ export type Field = (name: string) => string
 const WELCOME_LINK_TTL = 7 * DAY_MS
 
 /**
- * The shape is refused whether or not a test has the code yet: a later test could be given it, and a sale with a
- * test's code is taken for the test's, even after the test ends.
+ * Refused even if no test has the code yet: a later test could be given it, and would then claim
+ * the partner's sales.
  */
 const TEST_CODE_HELP =
   "Codes like test-ab12cd34ef are kept for test referrals, so that one can't be a partner's. Choose another."
@@ -55,10 +55,9 @@ export async function addPartner(env: Env, origin: string, field: Field): Promis
 }
 
 /**
- * Sends the welcome email with a new 7-day sign-in link. Returns false instead of
- * throwing: on approval it runs after the commit, and the admin should be told the
- * welcome failed, not shown an error page. After a successful send, earlier welcome
- * links are voided, because a resend often means the last one went to a wrong address.
+ * Emails the welcome with a new sign-in link, and voids earlier welcome links, which may have gone
+ * to a wrong address. Returns false if it fails: the approval is already saved, so the admin gets a
+ * message instead of an error page.
  */
 async function sendWelcome(
   env: Env,
@@ -92,7 +91,7 @@ async function sendWelcome(
 const welcomeNote = (sent: boolean) =>
   sent ? " Welcome email sent." : " The welcome email failed; use Resend welcome on their page."
 
-/** A percentage like "25" or "22.5" as basis points. "" is null (use the program's rate); undefined is invalid. */
+/** "22.5" becomes 2250 basis points. "" is null (use the program's rate); undefined is invalid. */
 function parseRate(value: string): number | null | undefined {
   if (value === "") return null
   if (!/^\d{1,3}(\.\d{1,2})?$/.test(value)) return undefined
@@ -161,16 +160,14 @@ async function editPartner({ db, p, here, stamp, field }: ActionRequest): Promis
   const fields = partnerFields(field)
   if (!fields) return back(here, "err", PARTNER_FIELDS_HELP)
   const { name, email, paypal } = fields
-  // The form carries the emails its page showed. If the partner has changed
-  // one since, saving would put the old one back, so the admin looks again.
+  // If the partner changed an email after the page loaded, saving would undo it.
   const stale = "Their email or PayPal email changed after this page loaded. Check the details and save again."
   const shown = field("shown")
   if (shown && shown !== shownTo(p)) return back(here, "err", stale)
   const emailChanged = email !== p.email
   try {
     const [saved] = await db.batch([
-      // A PayPal address the admin sets ends any hold a portal change started.
-      // Saving the same address (with a new note or name) leaves the hold.
+      // Changing the PayPal address here ends a hold. Saving the same address doesn't.
       db
         .prepare(
           `UPDATE partners SET name = ?1, email = ?2, paypal_email = ?3, notes = ?4,
@@ -188,11 +185,10 @@ async function editPartner({ db, p, here, stamp, field }: ActionRequest): Promis
           p.email,
           p.paypal_email,
         ),
-      // A new email often means the old mailbox was lost or taken over, so
-      // revoke the access it gave: sessions, links, and feed tokens made from it.
+      // The old mailbox may be lost or taken over, so revoke everything it gave access to.
       ...(emailChanged ? revokeAccess(db, p.id, { feedAt: stamp }) : []),
     ])
-    // Changed between our read and this write. Any revocation still ran, which errs on the safe side.
+    // Changed between the read and the write. Any revocation still ran, which is the safe side.
     if (saved!.meta.changes === 0) return back(here, "err", stale)
   } catch (err) {
     if (isUniqueViolation(err)) return back(here, "err", "Another partner has that email.")
@@ -228,7 +224,7 @@ async function setStatus({ db, p, here, stamp, field }: ActionRequest): Promise<
   const status = field("status")
   if (p.status === "pending" || (status !== "active" && status !== "disabled"))
     return back(here, "err", "Not a valid change.")
-  // A declined application is also 'disabled' but has no code; re-enabling it would skip approval.
+  // A declined application is also 'disabled', but re-enabling it would skip approval.
   if (status === "active" && !p.approved_at)
     return back(
       here,
@@ -237,7 +233,7 @@ async function setStatus({ db, p, here, stamp, field }: ActionRequest): Promise<
     )
   await db.batch([
     db.prepare("UPDATE partners SET status = ? WHERE id = ?").bind(status, p.id),
-    // Disabling ends portal and feed access for good: re-enabling must not revive an old session or token.
+    // Revoked for good, so re-enabling doesn't revive old sessions or tokens.
     ...(status === "disabled" ? revokeAccess(db, p.id, { feedAt: stamp }) : []),
   ])
   return back(
@@ -271,7 +267,7 @@ async function setRates({ db, p, here, stamp, field }: ActionRequest): Promise<R
 }
 
 async function confirmPaypal({ db, p, here, field }: ActionRequest): Promise<Response> {
-  // The form carries the address the admin saw, so a newer portal change isn't confirmed unseen.
+  // The form carries the address the admin saw, in case it changed again.
   const { meta } = await db
     .prepare(
       "UPDATE partners SET paypal_changed_at = NULL, paypal_previous_email = NULL WHERE id = ? AND paypal_email IS ?",

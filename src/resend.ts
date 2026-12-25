@@ -4,7 +4,7 @@ import type { SendEmail } from "./env"
 
 const RESEND_TIMEOUT_MS = 10_000
 
-/** `Name <email>`. A name with characters that mean something in an address is quoted, as mail headers require. */
+/** `Name <email>`, quoting a name with characters that mean something in an address. */
 function address(from: string | { email: string; name: string }): string {
   if (typeof from === "string") return from
   const name = /[^\p{L}\p{N}\p{M} !#$%&'*+/=?^_`{|}~-]/u.test(from.name)
@@ -13,10 +13,7 @@ function address(from: string | { email: string; name: string }): string {
   return `${name} <${from.email}>`
 }
 
-/**
- * For createProgram's email option. A send that fails throws with what Resend answered, which
- * the caller logs. So does a missing key: the rest of the service works without email.
- */
+/** For createProgram's email option. Throws with Resend's answer if a send fails or the key is missing. */
 export function resend(apiKey: string | undefined): SendEmail {
   return {
     async send(message) {

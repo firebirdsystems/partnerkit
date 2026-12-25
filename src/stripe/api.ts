@@ -23,7 +23,7 @@ export async function currentMetadata(env: Env, product: Product, path: string):
   return ((await res.json()) as { metadata?: unknown }).metadata
 }
 
-/** Reads an object from Stripe with the product's key. Throws if it can't, so the event is redelivered. */
+/** Reads an object from Stripe. Throws if it can't, so the event is redelivered. */
 export async function stripeRead(
   env: Env,
   product: Product,
@@ -43,8 +43,8 @@ const PROMOTION_ACCESS =
   "Promotion Codes read, with Invoices read for a subscription product or Checkout Sessions read for a one_time one"
 
 /**
- * Reads a charge's amount and refund total from Stripe, dated when they were asked for. `refused` is the
- * status when the key can't read it. Throws on an error that a retry may get past.
+ * Reads a charge's amount and refund total, dated when asked for. Returns `refused` with the status
+ * if the key can't read it, and throws on errors worth retrying.
  */
 export async function readCharge(
   key: string,
@@ -79,8 +79,8 @@ export async function invoicePayments(env: Env, product: Product, invoiceId: str
       has_more?: unknown
     }
     for (const { payment, amount_paid } of data) {
-      // A legacy charge or out-of-band payment has no payment intent. Throwing for
-      // that would fail every redelivery, and the sale would never be recorded.
+      // Don't throw when there is no payment intent (a legacy charge, or paid out of band): every
+      // redelivery would fail.
       if (payment)
         payments.push({
           paymentIntent: idOf(payment.payment_intent),

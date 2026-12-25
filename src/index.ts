@@ -1,7 +1,4 @@
-/**
- * The package entry. There is deliberately no default export: use createProgram to get the
- * Worker, so it can't be deployed without a program.
- */
+/** The package entry. There is deliberately no default export, so it can't be deployed without a program. */
 
 import { configure, type ProgramConfig } from "./config"
 import type { Env, SendEmail } from "./env"
@@ -32,8 +29,7 @@ export function createProgram<E extends Env = Env>(
   configure(config)
   const { email } = options
   if (!email) return service
-  // Called at each send, where an error is logged like any failed send: a mistake in it
-  // can't stop webhooks and the rest of the service, which don't need email.
+  // Called at each send, so a mistake in it only fails that email.
   const withEmail = (env: Env): Env => ({ ...env, EMAIL: { send: async (message) => email(env as E).send(message) } })
   return {
     fetch: (req, env, ctx) => service.fetch(req, withEmail(env), ctx),

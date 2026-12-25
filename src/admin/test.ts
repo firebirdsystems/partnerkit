@@ -1,11 +1,7 @@
 /**
- * The admin's Test page: the owner follows a made-up partner's link, buys, and sees which steps from
- * the link to the commission worked. What is seen is noted by test-referral.ts; here it is read, and
- * the two things we can look at ourselves are checked: the Stripe key, and the product's link.
- *
- *   GET  /admin/test             Each product, and whether a test of it has worked
- *   GET  /admin/test/:product    The newest test, step by step
- *   POST /admin/test/:product    action = start | check | end
+ * The admin's Test page. The owner follows a made-up partner's link and buys, and the page shows
+ * which steps worked. Most of it reads what test-referral.ts noted; the Stripe key and the
+ * product's link are checked here.
  */
 
 import { offeredProducts, productConfig, productName, secretName, type Product, type ProductConfig } from "../config"
@@ -45,7 +41,7 @@ export interface KeyCheck {
   problem: string | null
 }
 
-/** What a product needs its key to read, as the README's "Set up" has it, and a request that shows it can. */
+/** What the product's key must be able to read, and a request that proves it can. */
 function keyNeeds(p: ProductConfig): [what: string, path: string][] {
   const subscription = p.sale === "subscription"
   const needs: [string, string][] = []
@@ -96,7 +92,7 @@ export interface LinkCheck {
 
 const MAX_REDIRECTS = 4
 
-/** Opens the link as a visitor would and looks for the code in a cookie, on every step of a redirect. */
+/** Opens the link as a visitor would, following redirects, and looks for a cookie with the code. */
 async function checkLink(link: string, code: string): Promise<LinkCheck> {
   let url = link
   try {
@@ -123,14 +119,14 @@ async function checkLink(link: string, code: string): Promise<LinkCheck> {
 
 const keysNote = (keys: KeyCheck[]) => ({ step: "keys" as const, detail: JSON.stringify(keys) })
 
-/** Whether what was noted of the key can be shown as it is: it covers what the product needs now, with no fault. */
+/** Whether the last key check still covers what the product needs, with no fault. */
 const keysGood = (p: ProductConfig, keys: KeyCheck[] | null) =>
   keys !== null &&
   keys.every((k) => k.problem === null) &&
   keyNeeds(p).every(([what]) => keys.some((k) => k.what === what))
 
 async function check(env: Env, product: Product, p: ProductConfig, code: string): Promise<void> {
-  // Each noted as it is known: a slow site mustn't lose what the key showed if the owner stops waiting.
+  // Saved separately, so a slow site doesn't lose the key's result.
   await Promise.all([
     checkKey(env, product, p).then((keys) => noteForTest(env, code, [keysNote(keys)])),
     checkLink(referralLink(p, code), code).then((link) =>
@@ -238,7 +234,7 @@ export function readSteps(env: Env, product: Product, p: ProductConfig, events: 
 
   const heard = (ref: "sale" | "other") => all("event").find((e) => e.ref === ref)?.detail
   const reachesName = "Stripe reaches this service"
-  // A sale's event settles it: another endpoint, or a stranger, may be posting here with the wrong secret.
+  // Go by the sale's event: a wrong signature may have come from a stranger or another endpoint.
   const reaches: Step = heard("sale")
     ? { name: reachesName, state: "ok", note: `It sent ${heard("sale")}.` }
     : newest("signature")

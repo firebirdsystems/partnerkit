@@ -1,8 +1,7 @@
 /**
- * POST /apply: the application form on the program page. Creates a pending
- * partner and emails the admin. It is a plain cross-site form post, so the
- * Origin must be the site's. An email already on file gets the same thank-you
- * just as fast, so the form can't reveal who is a partner.
+ * POST /apply: creates a pending partner and emails the admin. The form is on the company's site,
+ * so the Origin must be that site's. An email already on file gets the same answer, so the form
+ * can't reveal who is a partner.
  */
 
 import { programPath, thanksPath } from "./config"
@@ -38,8 +37,7 @@ export async function handleApply(req: Request, env: Env, ctx: ExecutionContext)
   if (!fields) return problem(env, PARTNER_FIELDS_HELP, 400)
   const { name, email, paypal } = fields
   const about = field("about").slice(0, MAX_ABOUT)
-  // A hint for the admin, not a reservation. An invalid code isn't stored and
-  // doesn't fail the application; the admin email still shows what was typed.
+  // Only a hint for the admin. An invalid code isn't stored, but the email shows what was typed.
   const typedCode = field("code").replace(/\s+/g, " ").trim().slice(0, MAX_TYPED_CODE)
   const requestedCode = normalizeCode(typedCode)
 
@@ -50,8 +48,7 @@ export async function handleApply(req: Request, env: Env, ctx: ExecutionContext)
     .bind(name, email, paypal, about ? `Application: ${about}` : null, requestedCode, now())
     .run()
 
-  // The admin is emailed either way, after the response, so neither the page
-  // nor its timing shows whether the email was already on file.
+  // Sent after the response either way, so timing doesn't show whether the email was on file.
   const adminEmail = env.ADMIN_EMAIL
   if (adminEmail) {
     const db = env.DB

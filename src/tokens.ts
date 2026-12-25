@@ -9,7 +9,7 @@ export function base64urlBytes(s: string): Uint8Array<ArrayBuffer> {
 /** Encodes a binary string (one char per byte) as unpadded base64url. */
 export const base64url = (binary: string) => btoa(binary).replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/, "")
 
-/** The shape of a newToken token (32 random bytes as base64url), for checking one before hashing it. */
+/** The shape of a token, checked before hashing it. */
 export const TOKEN_PATTERN = "[A-Za-z0-9_-]{43}"
 
 /** A random 256-bit token and the SHA-256 hex stored in its place. */

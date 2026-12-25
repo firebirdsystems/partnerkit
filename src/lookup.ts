@@ -1,9 +1,8 @@
 /**
- * Finds the partner a referral code names, for the product sites' `?ref=` links. Reached only
- * through the PartnerLookup service binding (lookup-entrypoint.ts); there is no HTTP route.
- * A retired code still resolves while its partner is active, because it still credits sales.
- * The codes of pending and disabled partners resolve to null. An open test referral's code
- * resolves like a partner's, or the site would drop it, and the test learns that it was asked for.
+ * Finds the partner a `?ref=` code names, for product sites. Only reachable through the
+ * PartnerLookup service binding. A retired code still resolves, because it still credits sales; a
+ * pending or disabled partner's doesn't. An open test referral's code resolves too, or the site
+ * would drop it.
  */
 
 import { normalizeCode } from "./codes"

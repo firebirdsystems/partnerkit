@@ -10,19 +10,16 @@ import { num, obj, str } from "./event"
 /** More promotion codes than this on one sale aren't looked at. */
 const MAX_PROMOTIONS = 10
 
-/** The promotion codes among discounts, each an id or the object in full. A discount that is only an id has none to show. */
+/** The promotion codes among discounts, each an id or an expanded object. */
 const promotionsOf = (discounts: unknown): unknown[] =>
   (Array.isArray(discounts) ? discounts : []).map((d) => obj(d)?.promotion_code).filter((p) => str(p) || obj(p))
 
 /**
- * The partner whose promotion code a sale was paid with, or null if none of `promotions` is a
- * partner's. Each is a promotion code's id, read from Stripe here, or the object in full.
+ * The partner whose promotion code a sale was paid with, or null. A promotion code is a partner's
+ * if its metadata.referral_code is an active partner's code, or its text is their current code. Any
+ * other credits nobody, and the link's code still counts.
  *
- * A promotion code is a partner's when its metadata.referral_code is an active partner's code, or else
- * when its own text is their current code. One that is neither is the company's own promotion, or a
- * partner's who has been disabled, and credits nobody, so a link's code still counts on that sale.
- *
- * `kept` is the code a subscription was credited by when it started, for its first invoice read again.
+ * `kept` is the code the subscription is already credited to, when its first invoice is read again.
  */
 export async function promotionPartner(
   env: Env,
@@ -41,14 +38,10 @@ export async function promotionPartner(
       ))
     const typed = str(promotion.code)
     if (!typed) continue
-    // The metadata is the company naming a partner, by any code of theirs. The text only happens to
-    // spell one, so it has to be the code the partner uses now. Either way the partner has to be active.
-    //
-    // A subscription's first invoice read again makes two exceptions, so that a partner who changes
-    // code, or is disabled for a while, keeps the subscriptions they brought. Metadata that names any
-    // code of the partner the subscription was credited to counts. Text counts only if it is the very
-    // code the subscription was credited by: another retired code of theirs that it spells is still a
-    // coincidence.
+    // Metadata names a partner on purpose, so any of their codes will do. Text may match by
+    // coincidence, so it has to be their current code. For the partner already credited (`kept`),
+    // neither has to be active or current: changing code or being disabled for a while shouldn't
+    // lose them the subscription.
     const stated = normalizeCode(obj(promotion.metadata)?.referral_code)
     const spelled = normalizeCode(typed)
     const code =
@@ -63,9 +56,8 @@ export async function promotionPartner(
 }
 
 /**
- * An invoice's promotion codes. Its event gives each discount as an id (since API version 2020-08-27;
- * one `discount` object before), and a discount can't be fetched by id, so the invoice is read with
- * them expanded. An invoice with no discount costs no call.
+ * An invoice's promotion codes. The event only has discount ids, which can't be fetched on their
+ * own, so the invoice is read again with them expanded.
  */
 export async function invoicePromotions(env: Env, product: Product, invoice: Record<string, unknown>, id: string) {
   const discounts = invoiceDiscounts(invoice)
@@ -77,16 +69,15 @@ export async function invoicePromotions(env: Env, product: Product, invoice: Rec
 export const invoiceDiscounts = (invoice: Record<string, unknown>): unknown[] =>
   Array.isArray(invoice.discounts) ? invoice.discounts : invoice.discount ? [invoice.discount] : []
 
-/** Whether a Checkout Session's event shows a discount that may be a promotion code's: one listed, or an amount taken off that the event doesn't account for. */
+/** Whether a session may have used a promotion code: it lists one, or has a discount it doesn't explain. */
 export const sessionDiscounted = (session: Record<string, unknown>) =>
   Array.isArray(session.discounts) && session.discounts.length > 0
     ? promotionsOf(session.discounts).length > 0
     : (num(obj(session.total_details)?.amount_discount) ?? 0) > 0
 
 /**
- * A Checkout Session's promotion codes. Its event lists its discounts since API version 2025-01-27,
- * and what it lists is taken as it stands. When it lists none and shows an amount taken off, the
- * session is read from Stripe with the breakdown of its total, which every version has.
+ * A Checkout Session's promotion codes. Events list discounts since API version 2025-01-27. For
+ * older ones that show a discount, the session is read from Stripe.
  */
 export async function sessionPromotions(env: Env, product: Product, session: Record<string, unknown>) {
   const id = str(session.id)

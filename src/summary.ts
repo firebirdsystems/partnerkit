@@ -1,7 +1,6 @@
 /**
- * The weekly summary to the owner (ADMIN_EMAIL), sent by the daily run: applications waiting,
- * payouts due, and sales that named a partner or product and weren't recorded. At most one a
- * week, and none when there is nothing to act on.
+ * The weekly email to the owner (ADMIN_EMAIL): applications waiting, payouts due and sales not
+ * recorded. Skipped when there is nothing to act on.
  */
 
 import { minimumPayout } from "./commissions"
@@ -29,8 +28,8 @@ const setSetting = (env: Env, name: string, value: string) =>
     .run()
 
 /**
- * Remembers the address the admin is opened at, so an email the daily run sends can link to it: a
- * cron run has no request to take it from. Never throws.
+ * Remembers the admin's address for links in emails, since a cron run has no request to take it
+ * from. Never throws.
  */
 export async function rememberOrigin(env: Env, origin: string): Promise<void> {
   try {
@@ -49,10 +48,8 @@ export interface UnrecordedRow {
 }
 
 /**
- * What the summary hasn't told yet: each reason and code on the list with no row in unrecorded_told,
- * with how many sales it has refused and the latest of them. A subscription started from a mistyped
- * link is refused at every renewal, and on a Stripe account several products share each endpoint
- * refuses the sale, so what was told is kept by reason and code and not worked out from the rows.
+ * Reasons and codes the owner hasn't been told about, with a count and the latest sale. Tracked by
+ * reason and code because one mistyped link is refused again at every renewal.
  */
 const UNTOLD = `SELECT u.reason, COALESCE(u.code, '') AS code, COUNT(*) AS sales, MAX(u.seen_at) AS seen_at
   FROM unrecorded u
@@ -72,11 +69,7 @@ const untoldLine = (u: Untold) =>
 const more = (lines: string[], total: number) =>
   total > lines.length ? [...lines, `and ${total - lines.length} more`] : lines
 
-/**
- * Sends the summary if a week has passed since the last and there is something in it. Called by the
- * daily run, which must not fail over it: errors are logged. A summary that can't be sent is tried
- * again the next day.
- */
+/** Called by the daily run. Logs its errors. If sending fails, it tries again the next day. */
 export async function sendSummary(env: Env, at = now()): Promise<void> {
   try {
     const db = env.DB!

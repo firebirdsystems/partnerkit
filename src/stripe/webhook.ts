@@ -1,21 +1,9 @@
 /**
- * Stripe webhooks, one endpoint per product.
+ * Stripe webhooks: POST /webhooks/<product id>, one endpoint per product.
  *
- *   POST /webhooks/<product id>
- *     subscription product   invoice.paid
- *     one_time product       checkout.session.completed, checkout.session.async_payment_succeeded
- *     both                   charge.refunded, refund.updated, refund.failed, charge.refund.updated,
- *                            charge.dispute.*
- *
- * The signature is checked against the secret of the product in the path, so
- * an event can't be credited to another product. Products that share a Stripe
- * account each receive every sale; saleVerdict decides whose it is.
- *
- * A product with promotionCodes also credits a sale by the promotion code the
- * customer paid with: see promotionPartner.
- *
- * What arrives while the owner is testing a referral is noted for the admin's
- * Test page, and a sale with the test's code goes to rehearse, not the ledger.
+ * The signature is checked against that product's own secret, so an event can't be credited to
+ * another product. Products sharing a Stripe account each receive every sale; ownership.ts decides
+ * whose it is.
  */
 
 import { recordRefundFailure, updateCharge } from "../commissions"
@@ -37,9 +25,8 @@ const MAX_WEBHOOK_BYTES = 512 * 1024
 
 export async function handleWebhook(req: Request, env: Env, product: Product): Promise<Response> {
   const secret = env[secretName("STRIPE_WEBHOOK_SECRET", product)]
-  // A product removed from the config keeps its endpoint while its secret is
-  // set, so refunds and disputes on its past sales still arrive. New sales for
-  // it are ignored.
+  // A product removed from the config keeps its endpoint while its secret is set, so refunds and
+  // disputes on past sales still arrive.
   if (!secret && !isProduct(product)) return json({ error: "Not found." }, 404)
   if (!env.DB || !secret) return json({ error: "Not configured." }, 503)
 
@@ -49,7 +36,7 @@ export async function handleWebhook(req: Request, env: Env, product: Product): P
     return json({ error: "Payload too large." }, 413)
   }
   if (!(await verifyStripeSignature(payload, req.headers.get("Stripe-Signature"), secret))) {
-    // Without one of Stripe's shape it isn't Stripe, so it says nothing about the secret and costs no query.
+    // Anything not shaped like Stripe's header is a stranger, and says nothing about our secret.
     if (STRIPE_SIGNATURE.test(req.headers.get("Stripe-Signature") ?? "")) await badSignature(env, product)
     return json({ error: "Invalid signature." }, 400)
   }
@@ -62,7 +49,7 @@ export async function handleWebhook(req: Request, env: Env, product: Product): P
   }
   // For the public status: the endpoint and its secret work, whatever the event.
   await webhookHeard(env, product)
-  // Acknowledge a test-mode event in production so Stripe stops retrying, but don't act on it.
+  // Acknowledge test events in production so Stripe stops retrying, but don't act on them.
   const acted = event.livemode || env.ALLOW_TEST_EVENTS === "1"
   await eventHeard(env, product, productConfig(product)?.sale, event.type, acted)
   if (!acted) return json({ received: true, ignored: "test mode" })
@@ -81,11 +68,8 @@ export async function handleWebhook(req: Request, env: Env, product: Product): P
   }
   await noteUncoded(env, product, event, outcome)
 
-  // Ignored events aren't stored. If one was ignored because of a config
-  // mistake (a subscription product set as one_time), resending it from Stripe
-  // after the fix must reach the handler.
-  // The same goes for a sale that recorded nothing: once its code is added, its
-  // partner enabled or the terms changed, a resend must be able to record it.
+  // Leave these unstored, so that resending the event works once the config, code or partner is
+  // fixed.
   if (NOT_STORED.has(outcome)) return json({ received: true, outcome })
 
   // Every handler is idempotent, so a redelivery racing this insert is harmless.
@@ -95,7 +79,7 @@ export async function handleWebhook(req: Request, env: Env, product: Product): P
   return json({ received: true, outcome })
 }
 
-/** Outcomes a resent event can improve on, so the event isn't marked as handled. All but AMOUNT_UNKNOWN wrote nothing. */
+/** Outcomes that resending the event could improve on. */
 const NOT_STORED = new Set([
   "ignored",
   OTHER_PRODUCT,
@@ -131,8 +115,8 @@ async function dispatch(env: Env, product: Product, event: StripeEvent): Promise
       await settleRefundTotals(env, { charge: id, product })
       return "charge updated"
     }
-    // Stripe sends charge.refund.updated (deprecated) only for some refunds, and
-    // refund.* for all. One failure can arrive as several of them, which is harmless.
+    // Stripe sends charge.refund.updated (deprecated) for only some refunds. Hearing of one failure
+    // several times is harmless.
     case "refund.updated":
     case "refund.failed":
     case "charge.refund.updated": {

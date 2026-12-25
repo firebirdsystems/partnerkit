@@ -12,14 +12,13 @@ function outcome(r: ReferralDetail): string {
     const span =
       r.window_months === null ? "the time we pay for" : r.window_months === 1 ? "a month" : `${r.window_months} months`
     const late = `This payment came more than ${span} after the customer's first commissioned payment, so it earns nothing.`
-    // Stripe can report the customer's first payment last. A sale paid out by then stays paid, and an
-    // adjustment takes the money back (closeWindow in commissions.ts).
+    // Stripe can report the customer's first payment last, after this sale was paid out. See
+    // closeWindow.
     return r.state === "paid"
       ? `${paidOut} ${late} We found that out after paying you, so the payout stands and an adjustment takes the commission back.`
       : late
   }
-  // Past its date and still held: the daily run hasn't come yet, or it waits on an unclear refund total
-  // (unclearRefundTotals in commissions.ts).
+  // The daily run hasn't come yet, or the refund total is unclear (see unclearRefundTotals).
   if (r.state === "held" && r.payable_at <= now())
     return `Its hold ended on ${esc(day(r.payable_at))}. It becomes payable at the next daily update, or once a refund or dispute on the payment has been confirmed.`
   if (r.state === "held")
@@ -44,11 +43,11 @@ const ADJUSTMENT_NOTES: Record<string, string> = {
   "Payout difference": "the payout sent differed from your balance; its two rows cancel out",
 }
 
-/** What the page says of the commission. The admin's Test page shows it too, for a commission no partner has. */
+/** Also used by the admin's Test page, for a commission no partner has. */
 export function referralView(r: ReferralDetail): string {
   const cash = (cents: number) => money(cents, r.currency)
   const live = (row: Referral) => (row.state === "reversed" ? 0 : row.amount_cents)
-  // A sale not yet paid out is reduced in place; one already paid out keeps its amount and gains rows.
+  // A sale not yet paid out is reduced in place. One already paid out gains adjustment rows.
   const inPlace = live(r) - r.earned_cents
   const rate = ["Your rate when it was recorded", percent(r.rate_bps)]
   const rows = [

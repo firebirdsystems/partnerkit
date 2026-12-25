@@ -1,8 +1,4 @@
-/**
- * The emails the service sends, through Cloudflare Email Service (the EMAIL
- * send_email binding) or the service createProgram's email option names.
- * Transactional only, as plain text with a light HTML copy.
- */
+/** The emails the service sends, as plain text with a light HTML copy. */
 
 import { programName, joinNames, offeredProducts, program } from "./config"
 import { CODE_HELP } from "./codes"
@@ -19,14 +15,14 @@ export interface Link {
 export interface Message {
   to: string
   subject: string
-  /** Text is only ever text: some of it is typed by strangers, so a URL in it gets no link or button. */
+  /** Plain strings are never linked: some are typed by strangers. */
   paragraphs: (string | Link)[]
   replyTo?: string
 }
 
 const FONT = "font:15px/1.5 -apple-system,BlinkMacSystemFont,'Segoe UI',Roboto,sans-serif"
 
-/** The HTML copy. With a look, it has the logo or company name on top, and a button above each link. */
+/** With a look, adds the logo or company name, and a button above each link. */
 function emailHtml(msg: Message): string {
   const { look, company } = program()
   const { accent, onAccent } = palette(look)
@@ -115,7 +111,7 @@ export function confirmEmailEmail(to: string, name: string, link: string): Messa
   }
 }
 
-/** Asks a partner whether a site may read their earnings. `host` is the site's, from the config. */
+/** `host` is the site's, from the config. */
 export function connectEmail(to: string, name: string, host: string, link: string): Message {
   const { company } = program()
   return {
@@ -131,7 +127,7 @@ export function connectEmail(to: string, name: string, host: string, link: strin
   }
 }
 
-/** Tells the partner's contact address (or the admin) of a change: sign-in email, PayPal email, a new feed token. */
+/** Tells the partner (or the admin) that a sign-in email, PayPal email or feed token changed. */
 export function accountChangedEmail(to: string, name: string, changes: string[], replyTo?: string): Message {
   return {
     to,
@@ -145,7 +141,7 @@ export function accountChangedEmail(to: string, name: string, changes: string[],
   }
 }
 
-/** Tells a partner that a payout was recorded. `link` is the portal's payouts page, for a partner who can sign in. */
+/** `link` is the portal's payouts page, or null for a partner who can't sign in. */
 export function payoutEmail(
   to: string,
   name: string,
@@ -180,12 +176,12 @@ export function summaryEmail(to: string, sections: string[], adminUrl: string | 
 }
 
 /**
- * A new application, sent to the admin. With `existing`, the email was already on
- * file and nothing was stored, so this email is the only record of the repeat.
+ * With `existing`, the email was already on file and nothing was stored, so this is the only record
+ * of the repeat.
  */
 export function applicationEmail(
   to: string,
-  // typedCode is the code field as typed; requestedCode is the normalized code, or null if it isn't a valid one.
+  // typedCode is what was typed; requestedCode is null if that isn't a valid code.
   a: { name: string; email: string; about: string; typedCode: string; requestedCode: string | null },
   adminUrl: string,
   existing?: ExistingApplication,
@@ -205,14 +201,14 @@ export function applicationEmail(
   }
 }
 
-/** The application already on file, for a repeat. requested_clash comes from REQUESTED_CLASH in partner-data.ts. */
+/** requested_clash comes from REQUESTED_CLASH in partner-data.ts. */
 export interface ExistingApplication {
   status: string
   requested_code: string | null
   requested_clash: "taken" | "shared" | null
 }
 
-/** The line about the requested code: what was typed and, on a pending repeat, which code approval starts from. */
+/** What was typed and, on a pending repeat, the code already on file. */
 function codeNote(typed: string, code: string | null, existing?: ExistingApplication): string[] {
   const onFile = existing?.status === "pending" ? existing.requested_code : null
   if (code && onFile === code) return [`Code asked for: ${code.toUpperCase()}, the same as the application on file.`]
