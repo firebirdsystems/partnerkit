@@ -3,7 +3,8 @@
 For a coding agent helping someone set up partnerkit. `README.md` beside this
 file has the steps, commands, Stripe events and permissions: read all of it
 first and follow it in order. This file covers what the README leaves to
-judgment.
+judgment. The pages the README links to are in
+`node_modules/partnerkit/docs`.
 
 There are two parts, usually in two codebases:
 
@@ -52,7 +53,7 @@ Find where the checkout is made before changing anything, then choose:
 | It runs anywhere else                                   | `captureReferral`                                      |
 | Links land on one host and the checkout is on another   | pass `domain` to the capture function                  |
 | A one-time checkout already sets `client_reference_id`  | `codeIn: "metadata"` on that product, in the config    |
-| Two products of one kind of sale share a Stripe account | "Two products on one Stripe account" in the README     |
+| Two products of one kind of sale share a Stripe account | "Two products on one Stripe account" in `products.md`  |
 | The config sets `cookieDays`                            | pass the same number as `days` to the capture function |
 
 Keep the checkout parameters the site already sends. Tell the person that this

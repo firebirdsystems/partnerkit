@@ -33,7 +33,8 @@ admin. The software moves no money.
 ## Start
 
 Copy [`template/`](template/) and follow its [README](template/README.md):
-about nine steps from an empty folder to a test sale.
+about nine steps from an empty folder to a test sale. [`docs/`](docs/) covers
+payouts, promotion codes, several products and the rest.
 
 ```ts
 // worker.ts

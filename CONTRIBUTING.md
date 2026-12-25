@@ -27,6 +27,7 @@ so CI runs them weekly.
 | Path        | What it holds                                                                       |
 | ----------- | ----------------------------------------------------------------------------------- |
 | `src/`      | The package. `index.ts` is the Worker entry, `site.ts` the helper for product sites |
+| `docs/`     | Reference pages the template's README links to                                      |
 | `schema/`   | The database schema, applied in file order                                          |
 | `spec/`     | The feed and the public documents, with JSON Schemas                                |
 | `template/` | The starter a new install copies                                                    |
