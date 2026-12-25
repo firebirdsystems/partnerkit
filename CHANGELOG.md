@@ -8,7 +8,7 @@ include breaking changes; each one is called out here.
 A release that changes the database adds a file to `schema/`. Deploying with
 the template's `npm run deploy` applies it before the new code goes up.
 
-## Unreleased
+## 0.5.0
 
 - **Campaigns.** Partners can make a link for each place they post, such as
   `?ref=sarah-spring`, and see the new customers, sales and earnings it brings.
