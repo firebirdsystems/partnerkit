@@ -1,6 +1,7 @@
 import type { DatabaseSync } from "node:sqlite"
 import type { Env, Product } from "../../src/env"
-import { handleWebhook, signPayload } from "../../src/stripe"
+import { signPayload } from "../../src/stripe/signature"
+import { handleWebhook } from "../../src/stripe/webhook"
 
 type Raw = { raw: DatabaseSync }
 

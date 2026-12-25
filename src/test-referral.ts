@@ -1,6 +1,6 @@
 /**
  * Test referrals: what is seen of a made-up partner's code on its way from a link to a commission.
- * The admin's Test page (admin-test.ts) starts one and shows it; the webhook (stripe.ts) and the
+ * The admin's Test page (admin/test.ts) starts one and shows it; the webhook (stripe/webhook.ts) and the
  * code lookup (lookup.ts) note what reaches them.
  *
  * A test's code is never a partner's, and nothing about a test is written to the ledger. Noting

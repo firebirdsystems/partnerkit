@@ -1,4 +1,4 @@
-import { signPayload } from "../../src/stripe"
+import { signPayload } from "../../src/stripe/signature"
 import type { Env, Product } from "../../src/env"
 import worker from "../../src/service"
 

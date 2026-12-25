@@ -20,7 +20,7 @@
  *                                  over a service binding
  */
 
-import { handleAdmin } from "./admin"
+import { handleAdmin } from "./admin/routes"
 import { handleApply } from "./apply"
 import { sweep } from "./commissions"
 import { CONNECT_PATH, clearGrants, handleConnect } from "./connect"
@@ -30,7 +30,8 @@ import { handleFeed } from "./feed"
 import { handlePortal } from "./portal"
 import { handleProgramInfo, isProgramInfo, sweepRan } from "./program-info"
 import { handleProgramPage, isProgramPage, warnIfPageShadowed } from "./program-page"
-import { handleWebhook, settleRefundTotals } from "./stripe"
+import { settleRefundTotals } from "./stripe/charges"
+import { handleWebhook } from "./stripe/webhook"
 import { sendSummary } from "./summary"
 
 /** The response for one of the service's fixed routes, which take precedence over the program page, or null. */

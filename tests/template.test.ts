@@ -114,9 +114,9 @@ describe("the starter template", () => {
     }
   })
 
-  // Stryker rewrites src/stripe.ts in its sandbox, so its text can't be read there.
+  // Stryker rewrites src/stripe/webhook.ts in its sandbox, so its text can't be read there.
   it.skipIf(root.includes(".stryker-tmp"))("tells the adopter to send every Stripe event the service handles", () => {
-    const handled = [...read("src/stripe.ts").matchAll(/^ +case "([a-z_.]+)":/gm)].map((m) => m[1])
+    const handled = [...read("src/stripe/webhook.ts").matchAll(/^ +case "([a-z_.]+)":/gm)].map((m) => m[1])
     expect(handled).toContain("invoice.paid")
     const step = /7\. \*\*Connect Stripe[^]*?\n8\. /.exec(read("template/README.md"))![0]
     for (const event of handled) expect(step, event).toContain(`\`${event}\``)

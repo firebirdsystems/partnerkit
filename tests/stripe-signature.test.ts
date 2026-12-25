@@ -1,5 +1,5 @@
 import { beforeEach, describe, expect, it } from "vitest"
-import { signPayload, verifyStripeSignature } from "../src/stripe"
+import { signPayload, verifyStripeSignature } from "../src/stripe/signature"
 
 const SECRET = "whsec_unit"
 const NOW = 1_800_000_000

@@ -1,5 +1,5 @@
 import { beforeEach, describe, expect, it, vi } from "vitest"
-import { planLabel } from "../src/stripe"
+import { planLabel } from "../src/stripe/invoices"
 import { allRows } from "./helpers/ledger"
 import { DAY, iso, T0 } from "./helpers/stripe-clock"
 import { cbInvoice, commission, db, env, evt, send, useWebhookHandler } from "./helpers/stripe-handler"

@@ -1,6 +1,6 @@
 /** The admin's Test page: starting a test, the checks it makes itself, and what it says of each fault. */
 import { beforeEach, describe, expect, it, vi } from "vitest"
-import { TEST_PATH, readSteps } from "../src/admin-test"
+import { TEST_PATH, readSteps } from "../src/admin/test"
 import { configure, program } from "../src/config"
 import { endTest, startTest, type TestEvent, type TestStep } from "../src/test-referral"
 import { location, setupAdmin, textRowsAfter } from "./helpers/admin-harness"

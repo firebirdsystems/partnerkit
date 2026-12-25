@@ -291,7 +291,7 @@ export interface Worth {
 
 /**
  * Works out a sale's commission and stores nothing. Asks Stripe for the payments if the event didn't
- * name them. A test referral goes through this too (rehearse in stripe.ts), so what it shows is what a
+ * name them. A test referral goes through this too (rehearse in stripe/rehearsal.ts), so what it shows is what a
  * real sale would earn.
  */
 export async function worthOf(sale: Sale, terms: ProductConfig["terms"], ownRateBps: number | null): Promise<Worth> {
@@ -661,7 +661,7 @@ const TARGETS = `
   -- Refunds in Stripe's last reported total that have since failed or been
   -- cancelled. "later" failed after the report. "tied" failed in the same
   -- second and are assumed to be in the total if they fit. That is a guess,
-  -- which settleRefundTotals (stripe.ts) replaces with Stripe's own total.
+  -- which settleRefundTotals (stripe/charges.ts) replaces with Stripe's own total.
   f AS (
     SELECT coalesce(SUM(CASE WHEN f.failed_at > c.refunded_at THEN f.amount END), 0) AS later,
       coalesce(SUM(CASE WHEN f.failed_at = c.refunded_at THEN f.amount END), 0) AS tied

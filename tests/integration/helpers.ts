@@ -1,6 +1,6 @@
 import { env, SELF } from "cloudflare:test"
 import type { Env as WorkerEnv } from "../../src/env"
-import { signPayload } from "../../src/stripe"
+import { signPayload } from "../../src/stripe/signature"
 
 export const ORIGIN = "https://partners.works.example"
 

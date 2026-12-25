@@ -8,12 +8,12 @@
  *   POST /admin/test/:product    action = start | check | end
  */
 
-import { offeredProducts, productConfig, productName, secretName, type Product, type ProductConfig } from "./config"
-import type { Env } from "./env"
-import { isUniqueViolation } from "./d1"
-import { back, day, esc, money, percent, table } from "./html"
-import { referralLink } from "./partner-data"
-import { referralView } from "./referral-view"
+import { offeredProducts, productConfig, productName, secretName, type Product, type ProductConfig } from "../config"
+import type { Env } from "../env"
+import { isUniqueViolation } from "../d1"
+import { back, day, esc, money, percent, table } from "../html"
+import { referralLink } from "../partner-data"
+import { referralView } from "../referral-view"
 import {
   MAX_UNCODED,
   SALE_EVENTS,
@@ -31,7 +31,7 @@ import {
   type TestStep,
   type Uncoded,
   type WorkedOut,
-} from "./test-referral"
+} from "../test-referral"
 
 export const TEST_PATH = /^\/admin\/test\/([a-z][a-z0-9_]{0,31})$/
 
