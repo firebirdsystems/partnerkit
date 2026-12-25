@@ -315,6 +315,45 @@ A balance under $25 rolls over to the next month. `minimumPayout: 50` in
 `program.config.ts` makes that $50; the portal and the program page show the
 amount you set. Partners get an email each time you record a payout.
 
+To pay several partners at once, the Payouts page makes a file for each
+currency that PayPal Payouts takes as an upload (PayPal has to turn Payouts on
+for your account). It holds the balances you can pay now: at or above the
+minimum, to a PayPal email that isn't on hold. PayPal gives each payment in
+the file its own transaction id, and you record each one on the Payouts page
+as you would a payment sent by hand.
+
+The admin remembers a file until every payment in it is recorded:
+
+- Each payment is recorded at the amount and to the address in the file. If
+  the partner's balance has changed since, you are asked to confirm what was
+  sent, and the difference carries over to their next payout.
+- No other file is made in that currency meanwhile, so a balance can't be sent
+  twice. A partner who becomes payable after the file waits for the next one,
+  or you pay them by hand.
+- Only recording a payment from its own row on the Payouts page marks it done.
+  A separate payment you send the same partner by hand, recorded on their
+  page, leaves the file's payment waiting.
+- You can download the same file again. If you never uploaded it, forget it,
+  and its balances go in a new one.
+- If PayPal refuses a payment in the file, or one fails or comes back
+  unclaimed, record the payments that did go, then forget the file. The
+  balances not recorded go in the next one. Don't forget a file while a
+  payment in it is still on its way: it would be sent again.
+
+Two kinds of balance are left out of a file, to pay by hand; the page marks
+them:
+
+- a PayPal email that a spreadsheet would run as a formula if you opened the
+  file in one;
+- an amount with a fraction in Hungarian forint or New Taiwan dollars, which
+  PayPal sends only whole.
+
+PayPal takes 5,000 payments in a file; any past that wait for the next one.
+
+The file writes euro and Brazilian real amounts with a decimal comma, as
+PayPal asks, and every other currency with a period. If PayPal refuses a file
+in another currency, pay those by hand and report it.
+
 `showTotals: true` tells the public how many partners you have paid and about
 how much in all. It appears on the built-in program page, and as `totals` in
 `/.well-known/partner-program.json`, which your own site can read. So that it

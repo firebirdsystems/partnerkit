@@ -18,7 +18,10 @@ export const TEST_DAYS = 7
 export const MAX_UNCODED = 20
 
 const TEST_CODE = /^test-[a-z0-9]{10}$/
-/** Whether a code can be a test's, so that any other costs no query. A partner may still have one of this shape. */
+/**
+ * Whether a code has the shape of a test's, so that any other costs no query. The shape is kept for tests: no
+ * partner is given such a code. One from before that rule may still have it, and startTest passes it over.
+ */
 export const maybeTestCode = (code: string) => TEST_CODE.test(code)
 
 /** The events a sale comes in, by kind of product. The first is the one every sale has. */
@@ -116,7 +119,9 @@ const newCode = () => {
 /** Starts a test of a product, ending the one before. */
 export async function startTest(env: Env, product: Product): Promise<string> {
   const db = env.DB!
-  const code = newCode()
+  // Not a code a partner has, from before the shape was kept for tests: a sale with it would be taken for the test's.
+  let code = newCode()
+  while (await db.prepare("SELECT 1 FROM codes WHERE code = ?").bind(code).first()) code = newCode()
   const at = now()
   await db.batch([
     db.prepare("UPDATE test_runs SET closed_at = ? WHERE product = ? AND closed_at IS NULL").bind(at, product),

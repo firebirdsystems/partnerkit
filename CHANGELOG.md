@@ -10,6 +10,13 @@ the template's `npm run deploy` applies it before the new code goes up.
 
 ## Unreleased
 
+- The Payouts page in the admin makes a file for PayPal Payouts, one for each
+  currency, with every balance you can pay now. Upload it to PayPal to send the
+  payments together, then record each one with its transaction id as before.
+  The admin remembers the file until every payment in it is recorded: each is
+  recorded at the amount and to the address in the file, and no second file is
+  made in that currency meanwhile, so no balance is sent twice. Adds
+  `schema/0006_paypal_files.sql`.
 - A Test page in the admin shows whether a partner's sale would reach you. It
   gives you the link of a made-up partner; you open it and buy, and it shows
   which steps worked, from the link to the commission, and what to fix in one
@@ -20,6 +27,11 @@ the template's `npm run deploy` applies it before the new code goes up.
   commission too. It works in production, with live events, and adds nothing to
   the ledger or to any total. The admin's first page says which products have
   neither a sale nor a test that worked. Adds `schema/0005_test_referrals.sql`.
+- A code shaped like a test referral's (`test-` and ten letters or digits) can
+  no longer be given to a partner, whether or not a test has had it: a later
+  test could be given the same code, and the partner's sales would then earn
+  nothing. A partner who already has such a code keeps it, and no test is
+  given it.
 
 ## 0.3.0
 

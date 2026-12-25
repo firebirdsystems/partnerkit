@@ -712,18 +712,29 @@ describe("starting, checking and ending", () => {
     await starting
   })
 
-  it("keeps a test's code from becoming a partner's", async () => {
-    const code = await start("harbor")
+  it("keeps a test's code, and any code shaped like one, from becoming a partner's", async () => {
+    const used = await start("harbor")
     await act("harbor", "end")
-    const refused = "made for a test referral"
+    const refused =
+      "Codes like test-ab12cd34ef are kept for test referrals, so that one can't be a partner's. Choose another."
     const id = t.partner({ status: "active" })
-    expect(location(await t.post("/admin/partners", { name: "Tom", email: "tom@x.example", code })).err).toContain(
-      refused,
-    )
-    expect(location(await t.post(`/admin/partners/${id}/code`, { code })).err).toContain(refused)
-    t.db.raw.exec("UPDATE partners SET status = 'pending', approved_at = NULL")
-    expect(location(await t.post(`/admin/partners/${id}/approve`, { code })).err).toContain(refused)
-    expect(allRows(t.db, "codes").filter((r) => r.code === code)).toEqual([])
+    // One no test has yet is refused too: a later test could be given it.
+    for (const code of [used, "test-abcdefghjk", "TEST-ABCDEFGHJK"]) {
+      t.db.raw.exec("UPDATE partners SET status = 'active', approved_at = created_at")
+      expect(location(await t.post("/admin/partners", { name: "Tom", email: "tom@x.example", code })).err).toBe(refused)
+      expect(location(await t.post(`/admin/partners/${id}/code`, { code })).err).toBe(refused)
+      t.db.raw.exec("UPDATE partners SET status = 'pending', approved_at = NULL")
+      expect(location(await t.post(`/admin/partners/${id}/approve`, { code })).err).toBe(refused)
+    }
+    expect(allRows(t.db, "codes").filter((r) => String(r.code).startsWith("test-"))).toEqual([])
+    expect(allRows(t.db, "partners").filter((r) => r.email === "tom@x.example")).toEqual([])
+  })
+
+  it("lets a partner have a code that only resembles a test's", async () => {
+    for (const [i, code] of ["test-abc", "test-abcdefghjkm", "my-test-abcdefghjk", "test_abcdefghjk"].entries()) {
+      const res = await t.post("/admin/partners", { name: "Tom", email: `tom${i}@x.example`, code })
+      expect(location(res).err).toBeNull()
+    }
   })
 
   it("names every product nobody has tested", async () => {

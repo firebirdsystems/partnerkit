@@ -4,6 +4,7 @@
  *   GET  /admin                          Applications and partners with balances
  *   GET  /admin/partners/:id             One partner: codes, commissions (with customer refs), payouts
  *   GET  /admin/payouts                  Payable balances and the record-payout form
+ *   GET  /admin/payouts.csv?currency=    The open file in a currency, as PayPal Payouts takes it
  *   GET  /admin/reversed                 Reversed rows and adjustments
  *   GET  /admin/unrecorded               Sales that named a partner or a product and weren't recorded
  *   GET  /admin/test                     Test referrals: each product, and whether one has worked
@@ -21,11 +22,13 @@
  *   POST /admin/partners/:id/confirm-paypal  Lift the hold on a PayPal email changed in the portal
  *   POST /admin/test/:product            Start a test, check the key and the link again, or end it
  *   POST /admin/payouts                  Record a PayPal payout already sent
+ *   POST /admin/payouts/file             Make the PayPal file in a currency from the balances that can be paid
+ *   POST /admin/payouts/forget           Forget a file that was never uploaded
  */
 
 import { accessEmail } from "./access"
 import { TEST_PATH, testAction, testPage, testsPage, untestedNotice } from "./admin-test"
-import { testRun } from "./test-referral"
+import { maybeTestCode } from "./test-referral"
 import { minimumPayout, recordPayout, type CommissionRow } from "./commissions"
 import { productIds, productName, program } from "./config"
 import { payoutEmail, sendEmail, welcomeEmail } from "./email"
@@ -36,6 +39,16 @@ import { json, readForm } from "./http"
 import { PARTNER_FIELDS_HELP, partnerFields, paypalHeldUntil } from "./partner-fields"
 import { DAY_MS, now } from "./time"
 import { fromUnits } from "./money"
+import {
+  PAYPAL_FILE_ROWS,
+  fileText,
+  forgetFile,
+  makeFile,
+  openFiles,
+  paypalAmount,
+  safeAddress,
+  type FileRow,
+} from "./paypal-file"
 import { back, banner, day, esc, money, page, percent, percentNumber, stateLabel, table } from "./html"
 import { REQUESTED_CLASH, liveCode, revokeAccess, sendLoginLink, type PartnerRow } from "./partner-data"
 import { csv, toSpreadsheetNumber } from "./portal"
@@ -91,6 +104,8 @@ export async function handleAdmin(req: Request, env: Env): Promise<Response> {
     if (path === "/admin/year.csv") return yearCsv(env, url.searchParams.get("year"))
     if (path === "/admin") return overview(env, flash)
     if (path === "/admin/payouts") return payoutsPage(env, flash)
+    if (path === "/admin/payouts.csv")
+      return paypalFile(env, url.searchParams.get("currency"), url.searchParams.get("at"))
     if (path === "/admin/reversed") return reversedPage(env, flash)
     const m = /^\/admin\/partners\/(\d+)$/.exec(path)
     if (m) return partnerPage(env, flash, Number(m[1]))
@@ -104,6 +119,11 @@ export async function handleAdmin(req: Request, env: Env): Promise<Response> {
 
     if (path === "/admin/partners") return addPartner(env, url.origin, field)
     if (path === "/admin/payouts") return payout(env, url.origin, field, admin)
+    if (path === "/admin/payouts/file") return makePaypalFile(env, field("currency"))
+    if (path === "/admin/payouts/forget") {
+      await forgetFile(env, field("currency").toLowerCase(), field("at"))
+      return back("/admin/payouts", "msg", "Forgot the file. Its balances can go in a new one.")
+    }
     const tested = TEST_PATH.exec(path)?.[1]
     if (tested !== undefined) return testAction(env, tested, field("action"))
     const m = /^\/admin\/partners\/(\d+)\/(approve|decline|edit|code|status|rates|invite|confirm-paypal)$/.exec(path)
@@ -359,6 +379,7 @@ ${
   currencies.length
     ? `<h3>Record a payment already sent</h3>
 <p class="muted">For a payment the <a href="/admin/payouts">payouts page</a> no longer offers to record, because the balance changed after you sent it.
+A payment from a PayPal file is recorded on the payouts page, not here.
 Any difference from the payable balance carries over to the next payout.</p>
 <form class="inline" method="post" action="/admin/payouts">
   <input type="hidden" name="partner_id" value="${p.id}"><input type="hidden" name="sent" value="1">
@@ -371,36 +392,105 @@ Any difference from the payable balance carries over to the next payout.</p>
   )
 }
 
-async function payoutsPage(env: Env, flash: string): Promise<Response> {
+interface PayableRow {
+  id: number
+  name: string
+  paypal_email: string | null
+  paypal_changed_at: string | null
+  currency: string
+  payable: number
+  n: number
+}
+
+/** Each partner's payable balance by currency, largest first. */
+async function payableBalances(env: Env): Promise<PayableRow[]> {
   const { results } = await env
     .DB!.prepare(
       `SELECT p.id, p.name, p.paypal_email, p.paypal_changed_at, c.currency, SUM(c.amount_cents) AS payable, COUNT(*) AS n
        FROM commissions c JOIN partners p ON p.id = c.partner_id
-       WHERE c.state = 'payable' GROUP BY p.id, c.currency ORDER BY payable DESC`,
+       WHERE c.state = 'payable' GROUP BY p.id, c.currency ORDER BY payable DESC, p.id`,
     )
-    .all<{
-      id: number
-      name: string
-      paypal_email: string | null
-      paypal_changed_at: string | null
-      currency: string
-      payable: number
-      n: number
-    }>()
+    .all<PayableRow>()
+  return results
+}
+
+/** A balance that can be sent now: at or above the minimum, to a PayPal email that isn't on hold. */
+const canPay = (r: PayableRow) =>
+  r.payable >= minimumPayout(r.currency) && !!r.paypal_email && !paypalHeldUntil(r.paypal_changed_at)
+
+/** Whether a balance goes in a new PayPal file: one that can be paid, to an address and in an amount a file can hold. */
+const inPaypalFile = (r: PayableRow) =>
+  canPay(r) && safeAddress(r.paypal_email!) && paypalAmount(r.payable, r.currency) !== null
+
+/** The open file in a currency, as it was made. A file with nothing left to record is gone. */
+async function paypalFile(env: Env, asked: string | null, at: string | null): Promise<Response> {
+  const file = (await openFiles(env)).get((asked ?? "").toLowerCase())
+  // The link names the file the page showed: not another made in its place since.
+  if (!file || file.at !== at) return new Response("Not found", { status: 404 })
+  return new Response(fileText(file), {
+    headers: {
+      "Content-Type": "text/csv; charset=utf-8",
+      "Content-Disposition": `attachment; filename="paypal-payouts-${file.currency}-${file.at.slice(0, 10)}.csv"`,
+      "Cache-Control": "no-store",
+    },
+  })
+}
+
+/** Makes the file in a currency from the balances that can go in one, unless one is still open. */
+async function makePaypalFile(env: Env, asked: string): Promise<Response> {
+  const currency = asked.toLowerCase()
+  const code = currency.toUpperCase()
+  const open = () => `The ${code} file has payments to record. Record them, or forget the file.`
+  if ((await openFiles(env)).has(currency)) return back("/admin/payouts", "err", open())
+  const rows = (await payableBalances(env))
+    .filter((r) => r.currency === currency && inPaypalFile(r))
+    .slice(0, PAYPAL_FILE_ROWS)
+    .map((r) => ({ id: r.id, email: r.paypal_email!, cents: r.payable }))
+  if (!rows.length) return back("/admin/payouts", "err", "No balance can go in a file in that currency.")
+  const n = await makeFile(env, currency, rows)
+  if (!n) {
+    // Another file was made meanwhile, or every balance was paid or changed.
+    const text = (await openFiles(env)).has(currency) ? open() : "The balances changed as the file was made. Try again."
+    return back("/admin/payouts", "err", text)
+  }
+  return back(
+    "/admin/payouts",
+    "msg",
+    `Made the ${code} file, with ${n} payment${n === 1 ? "" : "s"}. Download it below and upload it to PayPal Payouts, then record each payment.`,
+  )
+}
+
+/** The form that records a payment. `fileAt` makes it the partner's payment in the PayPal file made then. */
+const recordForm = (partnerId: number, email: string, currency: string, cents: number, fileAt = "") =>
+  `<form class="inline" method="post" action="/admin/payouts">
+             ${fileAt ? `<input type="hidden" name="file_at" value="${esc(fileAt)}">` : ""}<input type="hidden" name="partner_id" value="${partnerId}"><input type="hidden" name="paypal_email" value="${esc(email)}"><input type="hidden" name="currency" value="${esc(currency)}"><input type="hidden" name="amount_cents" value="${cents}">
+             <input name="paypal_ref" placeholder="Transaction id of this payment" title="The id of this one payment, not of a batch" required size="26"><button>Record payout</button></form>`
+
+async function payoutsPage(env: Env, flash: string): Promise<Response> {
+  const [results, files] = await Promise.all([payableBalances(env), openFiles(env)])
+  const sent = (id: number, currency: string) => files.get(currency)?.waiting.find((w) => w.id === id)
+
+  // A payment in a file is recorded as the file has it, whatever the balance and the address are now.
+  const fromFile = (id: number, currency: string, w: FileRow) =>
+    `${recordForm(id, w.email, currency, w.cents, files.get(currency)!.at)} <span class="muted">${money(w.cents, currency)} to ${esc(w.email)} in the file of ${esc(day(files.get(currency)!.at))}</span>`
 
   const rows = results.map((r) => {
     const minimum = minimumPayout(r.currency)
     const due = r.payable >= minimum
     const heldUntil = paypalHeldUntil(r.paypal_changed_at)
-    const action = !due
-      ? `<span class="muted">below ${money(minimum, r.currency)}; rolls over</span>`
-      : !r.paypal_email
-        ? `<span class="state-reversed">no PayPal email</span>`
-        : heldUntil
-          ? `<span class="state-reversed">PayPal email changed in the portal; held until ${esc(day(heldUntil))} (see their page)</span>`
-          : `<form class="inline" method="post" action="/admin/payouts">
-             <input type="hidden" name="partner_id" value="${r.id}"><input type="hidden" name="paypal_email" value="${esc(r.paypal_email)}"><input type="hidden" name="currency" value="${esc(r.currency)}"><input type="hidden" name="amount_cents" value="${r.payable}">
-             <input name="paypal_ref" placeholder="Transaction id of this payment" title="The id of this one payment, not of a batch" required size="26"><button>Record payout</button></form>`
+    const w = sent(r.id, r.currency)
+    const action = w
+      ? fromFile(r.id, r.currency, w)
+      : !due
+        ? `<span class="muted">below ${money(minimum, r.currency)}; rolls over</span>`
+        : !r.paypal_email
+          ? `<span class="state-reversed">no PayPal email</span>`
+          : heldUntil
+            ? `<span class="state-reversed">PayPal email changed in the portal; held until ${esc(day(heldUntil))} (see their page)</span>`
+            : recordForm(r.id, r.paypal_email, r.currency, r.payable) +
+              (files.has(r.currency) || inPaypalFile(r)
+                ? ""
+                : ` <span class="muted">not for a file; pay by hand</span>`)
     return [
       `<a href="/admin/partners/${r.id}">${esc(r.name)}</a>`,
       esc(r.paypal_email ?? ""),
@@ -410,6 +500,44 @@ async function payoutsPage(env: Env, flash: string): Promise<Response> {
     ]
   })
 
+  // A payment in a file whose balance has since gone, to a refund, still has to be recorded.
+  const gone = [...files.values()].flatMap((f) =>
+    f.waiting
+      .filter((w) => !results.some((r) => r.id === w.id && r.currency === f.currency))
+      .map((w) => ({ ...w, currency: f.currency })),
+  )
+  if (gone.length) {
+    const { results: named } = await env
+      .DB!.prepare(`SELECT id, name, paypal_email FROM partners WHERE id IN (SELECT value FROM json_each(?))`)
+      .bind(JSON.stringify(gone.map((g) => g.id)))
+      .all<{ id: number; name: string; paypal_email: string | null }>()
+    for (const g of gone) {
+      const p = named.find((n) => n.id === g.id)
+      rows.push([
+        `<a href="/admin/partners/${g.id}">${esc(p?.name ?? "")}</a>`,
+        esc(p?.paypal_email ?? ""),
+        "0",
+        money(0, g.currency),
+        fromFile(g.id, g.currency, g),
+      ])
+    }
+  }
+
+  const fileLines = [...new Set([...files.keys(), ...results.filter(inPaypalFile).map((r) => r.currency)])]
+    .sort()
+    .map((c) => {
+      const code = esc(c.toUpperCase())
+      const f = files.get(c)
+      const hidden = `<input type="hidden" name="currency" value="${esc(c)}">`
+      if (!f) {
+        const n = Math.min(results.filter((r) => r.currency === c && inPaypalFile(r)).length, PAYPAL_FILE_ROWS)
+        return `<form class="inline" method="post" action="/admin/payouts/file">${hidden}<button class="secondary">Make the ${code} file (${n} payment${n === 1 ? "" : "s"})</button></form>`
+      }
+      return `<p>${code} file of ${esc(day(f.at))}: ${f.waiting.length} of ${f.rows.length} payment${f.rows.length === 1 ? "" : "s"} to record. <a href="/admin/payouts.csv?currency=${esc(c)}&amp;at=${encodeURIComponent(f.at)}">Download it</a>
+<form class="inline" method="post" action="/admin/payouts/forget">${hidden}<input type="hidden" name="at" value="${esc(f.at)}"><button class="secondary">Forget it</button></form>
+<span class="muted">Forget it only if you never uploaded it, or once you have recorded every payment in it that PayPal sent and the rest failed or came back.</span></p>`
+    })
+
   return render(
     "Payouts",
     `${flash}
@@ -417,6 +545,14 @@ async function payoutsPage(env: Env, flash: string): Promise<Response> {
 <p class="muted">Send each payment in PayPal as a business payment (Payouts, or goods and services; never friends and family),
 then record it here with PayPal's transaction id. Recording marks every payable row of that partner and currency paid.
 If a balance changes after you have sent a payment, you can still record what you sent.</p>
+${
+  fileLines.length
+    ? `<h2>PayPal files</h2>
+<p class="muted">To send payments together, make a file and upload it to PayPal Payouts, one currency to a file. PayPal gives each payment its own
+transaction id, to record below. No new file is made in a currency until every payment in the last one is recorded.</p>
+${fileLines.join("\n")}`
+    : ""
+}
 ${table(["Partner", "PayPal", "Rows", "Payable", ""], rows, [2, 3])}`,
   )
 }
@@ -537,8 +673,12 @@ async function yearCsv(env: Env, asked: string | null): Promise<Response> {
 
 // ---- Actions ----
 
-/** A sale with such a code is taken for the test's, even after the test ends. */
-const TEST_CODE_HELP = "That code was made for a test referral, so it can't be a partner's. Choose another."
+/**
+ * The shape is refused whether or not a test has the code yet: a later test could be given it, and a sale with a
+ * test's code is taken for the test's, even after the test ends.
+ */
+const TEST_CODE_HELP =
+  "Codes like test-ab12cd34ef are kept for test referrals, so that one can't be a partner's. Choose another."
 
 async function addPartner(env: Env, origin: string, field: (k: string) => string): Promise<Response> {
   const fields = partnerFields(field)
@@ -546,7 +686,7 @@ async function addPartner(env: Env, origin: string, field: (k: string) => string
   const { name, email, paypal } = fields
   const code = normalizeCode(field("code"))
   if (!code) return back("/admin", "err", CODE_HELP)
-  if (await testRun(env, code)) return back("/admin", "err", TEST_CODE_HELP)
+  if (maybeTestCode(code)) return back("/admin", "err", TEST_CODE_HELP)
   const db = env.DB!
   const stamp = now()
   let id: number
@@ -635,7 +775,7 @@ async function partnerAction(
         return back(here, "err", "Only a pending or declined application can be approved.")
       const code = normalizeCode(field("code"))
       if (!code) return back(here, "err", CODE_HELP)
-      if (await testRun(env, code)) return back(here, "err", TEST_CODE_HELP)
+      if (maybeTestCode(code)) return back(here, "err", TEST_CODE_HELP)
       let approved: number
       try {
         const [update] = await db.batch([
@@ -730,7 +870,7 @@ async function partnerAction(
       if (p.status !== "active") return back(here, "err", "Only an active partner can get a new code.")
       const code = normalizeCode(field("code"))
       if (!code) return back(here, "err", CODE_HELP)
-      if (await testRun(env, code)) return back(here, "err", TEST_CODE_HELP)
+      if (maybeTestCode(code)) return back(here, "err", TEST_CODE_HELP)
       try {
         await db.batch([
           db.prepare("UPDATE codes SET disabled_at = ? WHERE partner_id = ? AND disabled_at IS NULL").bind(stamp, id),
@@ -843,7 +983,15 @@ async function payout(env: Env, origin: string, field: (k: string) => string, ad
     }>()
   const heldUntil = paypalHeldUntil(partner?.paypal_changed_at ?? null)
   const paidTo = field("paypal_email")
-  if (!sent && heldUntil && (!paidTo || paidTo === partner?.paypal_email)) {
+  // Nor is a payment in a file refused: its address wasn't on hold when the file was made, and it may have gone.
+  // Only a payment recorded from the file's own form is the file's: another to the partner leaves it waiting.
+  const fileAt = field("file_at") || null
+  const waiting = async () => {
+    const file = fileAt ? (await openFiles(env)).get(currency) : undefined
+    return file?.at === fileAt ? file.waiting.find((w) => w.id === partnerId && w.email === paidTo) : undefined
+  }
+  const inFile = !!heldUntil && !!(await waiting())
+  if (!sent && heldUntil && !inFile && (!paidTo || paidTo === partner?.paypal_email)) {
     return back(
       "/admin/payouts",
       "err",
@@ -853,7 +1001,7 @@ async function payout(env: Env, origin: string, field: (k: string) => string, ad
   if (sent && (expected === null || expected <= 0)) {
     return back("/admin/payouts", "err", "Enter the amount sent, such as 30.00.")
   }
-  const result = await recordPayout(env, partnerId, currency, ref, admin, expected, sent)
+  const result = await recordPayout(env, partnerId, currency, ref, admin, expected, sent, fileAt)
   if (result.ok) {
     const amount = money(result.amountCents, currency)
     const told =
@@ -874,18 +1022,41 @@ async function payout(env: Env, origin: string, field: (k: string) => string, ad
       `Recorded ${amount} (${result.id}).${told ? "" : " The email telling the partner could not be sent."}`,
     )
   }
-  if (result.balanceCents === undefined || expected === null) return back("/admin/payouts", "err", result.error)
+  if (expected === null) return back("/admin/payouts", "err", result.error)
+  // A payment in a file was sent, though the minimum has since been raised above it: it is recorded as sent too.
+  const under =
+    result.balanceCents === undefined &&
+    !sent &&
+    expected < minimumPayout(currency) &&
+    (await waiting())?.cents === expected
+  const balance = result.balanceCents ?? (under ? expected : undefined)
+  if (balance === undefined) return back("/admin/payouts", "err", result.error)
 
   const was = money(expected, currency)
-  const hidden = { partner_id: partnerId, paypal_email: paidTo, currency, amount_cents: expected, paypal_ref: ref }
+  const hidden = {
+    partner_id: partnerId,
+    paypal_email: paidTo,
+    currency,
+    amount_cents: expected,
+    paypal_ref: ref,
+    ...(fileAt && { file_at: fileAt }),
+  }
   return render(
     "Balance changed",
     `<h1>The balance changed</h1>
-<p>The payable balance was ${was} when the page loaded and is ${money(result.balanceCents, currency)} now.
+<p>${
+      under
+        ? `The payable balance is ${was}, as in the file, but that is below the minimum payout now.`
+        : `The payable balance was ${was} when the page loaded and is ${money(balance, currency)} now.`
+    }
 Nothing has been recorded.</p>
-<p>If the payment has not gone out, <a href="/admin/payouts">go back</a> and send the new amount.</p>
+${
+  under
+    ? `<p>If ${was} has already been sent as ${esc(ref)}, record it as sent.</p>`
+    : `<p>If the payment has not gone out, <a href="/admin/payouts">go back</a> and send the new amount.</p>
 <p>If ${was} has already been sent as ${esc(ref)}, record it as sent. The difference comes off the partner's next
-payout, or is added to it.</p>
+payout, or is added to it.</p>`
+}
 <form method="post" action="/admin/payouts">
 ${Object.entries(hidden)
   .map(([k, v]) => `<input type="hidden" name="${k}" value="${esc(String(v))}">`)

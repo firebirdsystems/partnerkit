@@ -8,6 +8,7 @@ import { isUniqueViolation, type D1Database, type D1PreparedStatement, type D1Re
 import type { Env, Product } from "./env"
 import { currencyDigits } from "./money"
 import { foldEmail } from "./partner-fields"
+import { FILE_ROW, waitingCents } from "./paypal-file"
 import { DAY_MS, now } from "./time"
 
 export interface CommissionRow {
@@ -824,6 +825,9 @@ export const PAYOUT_DIFFERENCE = "Payout difference"
  * payout is recorded as sent, and the difference goes on two rows that net to
  * nothing: one in the payout, so its rows add up to what was paid, and its
  * opposite left payable, so the next payout is smaller or larger by it.
+ *
+ * `fileAt` says the payout is the partner's payment in the PayPal file made then, which is marked recorded with it.
+ * Nothing is recorded unless that payment is still waiting, at this amount: so not a second time.
  */
 export async function recordPayout(
   env: Env,
@@ -833,6 +837,7 @@ export async function recordPayout(
   createdBy: string,
   expectedCents: number | null = null,
   sent = false,
+  fileAt: string | null = null,
 ): Promise<PayoutResult> {
   const db = env.DB!
   const id = `po_${crypto.randomUUID().replace(/-/g, "")}`
@@ -872,19 +877,21 @@ export async function recordPayout(
               `INSERT INTO payouts (id, partner_id, amount_cents, currency, paypal_ref, paid_at, created_by)
                SELECT ?1, ?2, ?8, ?3, ?4, ?5, ?6 WHERE ?7 IS NOT NULL AND ?8 > 0
                  AND EXISTS (SELECT 1 FROM commissions WHERE partner_id = ?2 AND currency = ?3 AND parent_id IS NULL)
+                 AND (?9 IS NULL OR ${FILE_ROW.waiting("?8")})
                RETURNING amount_cents`
             : `INSERT INTO payouts (id, partner_id, amount_cents, currency, paypal_ref, paid_at, created_by)
                SELECT ?1, ?2, total, ?3, ?4, ?5, ?6 FROM (${balance.replace("SUM(amount_cents)", "SUM(amount_cents) AS total")})
-               WHERE total >= ?7 AND (?8 IS NULL OR total = ?8)
+               WHERE total >= ?7 AND (?8 IS NULL OR total = ?8) AND (?9 IS NULL OR ${FILE_ROW.waiting("total")})
                RETURNING amount_cents`,
         )
-        .bind(id, partnerId, currency, paypalRef, stamp, createdBy, minimumPayout(currency), expectedCents),
+        .bind(id, partnerId, currency, paypalRef, stamp, createdBy, minimumPayout(currency), expectedCents, fileAt),
       db
         .prepare(
           `UPDATE commissions SET state = 'paid', payout_id = ?1, updated_at = ?2
            WHERE partner_id = ?3 AND currency = ?4 AND state = 'payable' AND EXISTS (SELECT 1 FROM payouts WHERE id = ?1)`,
         )
         .bind(id, stamp, partnerId, currency),
+      ...(fileAt ? [db.prepare(FILE_ROW.paid).bind(id, partnerId, currency, fileAt)] : []),
       // The payable row first: once the paid one is in, the payout's rows add up and the difference reads as none.
       ...(sent ? [difference("-", "payable"), difference("", "paid")] : []),
     ])
@@ -897,6 +904,22 @@ export async function recordPayout(
   }
   const payout = insert!.results[0]
   if (!payout) {
+    if (fileAt) {
+      const waiting = await waitingCents(env, partnerId, currency, fileAt)
+      if (waiting === null) {
+        return {
+          ok: false,
+          error:
+            "That payment from the file is already recorded, or the file was forgotten. Nothing was recorded this time. Check the page.",
+        }
+      }
+      if (waiting !== expectedCents) {
+        return {
+          ok: false,
+          error: "That isn't the amount of the payment in the file. Reload and check before recording.",
+        }
+      }
+    }
     if (sent) return { ok: false, error: "There is no amount to record, or the partner has no sales in that currency." }
     if (expectedCents === null) return { ok: false, error: "The payable balance is below the minimum payout." }
     const row = await db

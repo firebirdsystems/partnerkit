@@ -558,6 +558,21 @@ describe("the code", () => {
     expect(await startTest(env, "harbor")).toBe("test-9abcdefghj")
   })
 
+  it("passes over a code a partner has from before the shape was kept for tests", async () => {
+    const draw = (bytes: number[]) => (array: unknown) => {
+      ;(array as Uint8Array).set(bytes)
+      return array as never
+    }
+    const first = [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15]
+    db.raw.exec("UPDATE codes SET code = 'test-abcdefghjk'")
+    vi.spyOn(crypto, "getRandomValues")
+      .mockImplementationOnce(draw(first))
+      .mockImplementationOnce(draw(first.map((b) => b + 1)))
+    expect(await startTest(env, "harbor")).toBe("test-bcdefghjkm")
+    // The partner's sales are still the partner's.
+    expect(allRows(db, "test_runs").filter((r) => r.code === "test-abcdefghjk")).toEqual([])
+  })
+
   it("is open until its time is up", async () => {
     const { run } = (await latestTest(env, "harbor"))!
     expect(isOpen(run, run.started_at)).toBe(true)

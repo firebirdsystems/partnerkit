@@ -9,6 +9,7 @@ import { beforeEach, describe, expect, it } from "vitest"
 import { recordPayout, recordSale, sweep } from "../../src/commissions"
 import { isUniqueViolation } from "../../src/d1"
 import { REQUESTED_CLASH } from "../../src/partner-data"
+import { makeFile, openFiles } from "../../src/paypal-file"
 import { addPartner, all, commission, insertCommission, isoIn, resetDb, workerEnv } from "./helpers"
 
 beforeEach(resetDb)
@@ -35,6 +36,7 @@ describe("the schema on D1", () => {
       "partner_rates",
       "partners",
       "payouts",
+      "paypal_file_rows",
       "promotion_credits",
       "refund_failures",
       "sessions",
@@ -246,6 +248,66 @@ describe("payouts on D1 (INSERT ... RETURNING and the EXISTS guard in one batch)
     await insertCommission({ id: "pi_1", partner_id: id, state: "payable", amount_cents: 3000 })
     expect(await recordPayout(workerEnv, id, "usd", "PP-1", "admin@example.com", 2900)).toMatchObject({ ok: false })
     expect(await recordPayout(workerEnv, id, "usd", "PP-1", "admin@example.com", 3000)).toMatchObject({ ok: true })
+  })
+})
+
+describe("a PayPal file on D1 (rows passed through json_each, checked and written in one statement)", () => {
+  it("holds only the balances still as they were seen, and is finished once each has a payout", async () => {
+    const amy = await addPartner("amy1")
+    const bob = await addPartner("bob1")
+    const cat = await addPartner("cat1")
+    await env.DB.prepare("UPDATE partners SET paypal_email = name || '@pay.example'").run()
+    await insertCommission({ id: "pi_a", partner_id: amy, state: "payable", amount_cents: 3000 })
+    await insertCommission({ id: "pi_b", partner_id: bob, state: "payable", amount_cents: 4000 })
+    await insertCommission({ id: "pi_c", partner_id: cat, state: "payable", amount_cents: 5000 })
+    const rows = [
+      { id: amy, email: "Amy1@pay.example", cents: 3000 },
+      // Bob's balance is no longer the one seen, and Cat's address isn't.
+      { id: bob, email: "Bob1@pay.example", cents: 3999 },
+      { id: cat, email: "other@pay.example", cents: 5000 },
+    ]
+    expect(await makeFile(workerEnv, "usd", rows)).toBe(1)
+    // A file is open: nothing is added to it.
+    expect(await makeFile(workerEnv, "usd", [{ id: bob, email: "Bob1@pay.example", cents: 4000 }])).toBe(0)
+    expect((await openFiles(workerEnv)).get("usd")).toMatchObject({
+      rows: [{ id: amy, email: "Amy1@pay.example", cents: 3000 }],
+      waiting: [{ id: amy, email: "Amy1@pay.example", cents: 3000 }],
+    })
+
+    const at = (await openFiles(workerEnv)).get("usd")!.at
+    // A payout that isn't the file's payment leaves it waiting: here, one for another amount, sent by hand.
+    expect(await recordPayout(workerEnv, amy, "usd", "PP-0", "admin@x", 1000, true)).toMatchObject({ ok: true })
+    expect(await all("SELECT payout_id FROM paypal_file_rows")).toEqual([{ payout_id: null }])
+    const paid = await recordPayout(workerEnv, amy, "usd", "PP-1", "admin@x", 3000, true, at)
+    expect(await all("SELECT partner_id, payout_id FROM paypal_file_rows")).toEqual([
+      { partner_id: amy, payout_id: (paid as { id: string }).id },
+    ])
+    // Recorded once: a second record of that payment, under another reference, writes no payout.
+    await insertCommission({ id: "pi_a2", partner_id: amy, state: "payable", amount_cents: 3000 })
+    expect(await recordPayout(workerEnv, amy, "usd", "PP-2", "admin@x", 3000, true, at)).toMatchObject({ ok: false })
+    expect(await recordPayout(workerEnv, amy, "usd", "PP-2", "admin@x", 3000, false, at)).toMatchObject({ ok: false })
+    expect(await all("SELECT paypal_ref FROM payouts ORDER BY paypal_ref")).toEqual([
+      { paypal_ref: "PP-0" },
+      { paypal_ref: "PP-1" },
+    ])
+    expect((await openFiles(workerEnv)).size).toBe(0)
+    // A finished file gives way to the next.
+    expect(await makeFile(workerEnv, "usd", [{ id: bob, email: "Bob1@pay.example", cents: 4000 }])).toBe(1)
+    expect(await all("SELECT partner_id, payout_id FROM paypal_file_rows")).toEqual([
+      { partner_id: bob, payout_id: null },
+    ])
+  })
+
+  it("leaves a payment waiting when its payout is refused", async () => {
+    const amy = await addPartner("amy1")
+    await env.DB.prepare("UPDATE partners SET paypal_email = 'amy@pay.example'").run()
+    await insertCommission({ id: "pi_a", partner_id: amy, state: "payable", amount_cents: 3000 })
+    await makeFile(workerEnv, "usd", [{ id: amy, email: "amy@pay.example", cents: 3000 }])
+    const at = (await openFiles(workerEnv)).get("usd")!.at
+    expect(await recordPayout(workerEnv, amy, "usd", "PP-1", "admin@x", 2900, false, at)).toMatchObject({ ok: false })
+    expect(await recordPayout(workerEnv, amy, "usd", "PP-1", "admin@x", 2900, true, at)).toMatchObject({ ok: false })
+    expect(await all("SELECT COUNT(*) AS n FROM payouts")).toEqual([{ n: 0 }])
+    expect(await all("SELECT payout_id FROM paypal_file_rows")).toEqual([{ payout_id: null }])
   })
 })
 
