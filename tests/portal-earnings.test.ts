@@ -46,7 +46,7 @@ describe("overview", () => {
     insertCommission(h.db, { id: "pi_1", partner_id: id, customer_ref: "cus_1", currency: "usd" })
     insertCommission(h.db, { id: "pi_2", partner_id: id, customer_ref: "cus_2", currency: "eur" })
     const page = await html("/portal")
-    expect(page).toMatch(/Payable: [^<]*<\/p><div class="table">/)
+    expect(page).toMatch(/Payable: [^<]*<\/p><div class="table" tabindex="0">/)
   })
 
   it("shows a status banner from its own redirect", async () => {

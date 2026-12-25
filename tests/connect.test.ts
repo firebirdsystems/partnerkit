@@ -724,6 +724,7 @@ describe("ending a grant", () => {
     const html = await (await h.call("/portal/account", { cookie })).text()
     expect(html).toContain("<h2>Connected sites</h2>")
     expect(html).toContain("<td>partnerkit.example</td><td>2026-06-01</td><td>2026-06-01</td>")
+    expect(html).toContain('<div class="table" tabindex="0"><table><thead><tr><th>Site</th>')
     const ref = /name="ref" value="([0-9a-f]{16})"><button class="secondary">Disconnect/.exec(html)![1]
     expect(ref).toBe((await sha256Hex(GRANT)).slice(0, 16))
 

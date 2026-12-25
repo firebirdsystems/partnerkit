@@ -104,10 +104,11 @@ ${opts.index ? "" : `<meta name="robots" content="noindex">`}<title>${esc(title)
   })
 }
 
+/** Scrolls sideways when it is wider than the screen; tabindex lets the keyboard reach it to do so. */
 export function table(headers: string[], rows: string[][], numeric: number[] = []): string {
   if (rows.length === 0) return `<p class="muted">None.</p>`
   const cls = (i: number) => (numeric.includes(i) ? ' class="num"' : "")
-  return `<div class="table"><table><thead><tr>${headers.map((h, i) => `<th${cls(i)}>${esc(h)}</th>`).join("")}</tr></thead>
+  return `<div class="table" tabindex="0"><table><thead><tr>${headers.map((h, i) => `<th${cls(i)}>${esc(h)}</th>`).join("")}</tr></thead>
 <tbody>${rows.map((r) => `<tr>${r.map((c, i) => `<td${cls(i)}>${c}</td>`).join("")}</tr>`).join("")}</tbody></table></div>`
 }
 

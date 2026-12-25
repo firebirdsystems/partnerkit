@@ -114,6 +114,7 @@ describe("routing", () => {
 
   it("shows no navigation on the sign-in page", async () => {
     const login = await (await h.call("/portal/login")).text()
+    expect(login).toMatch(/<label>Email <input name="email"[^>]*><\/label>/)
     expect(nav(login)).toBe(BARE_NAV)
   })
 

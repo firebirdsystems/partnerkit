@@ -21,7 +21,7 @@
 import { connectSites, program, programName } from "./config"
 import { connectEmail, sendEmail } from "./email"
 import type { Env, ExecutionContext } from "./env"
-import { day, errorPage, esc, page } from "./html"
+import { day, errorPage, esc, page, table } from "./html"
 import { clientIp, json, runAfterResponse, underRateLimit } from "./http"
 import { siteRequest } from "./signed"
 import { DAY_MS, MINUTE_MS, now } from "./time"
@@ -247,16 +247,15 @@ export async function connectSection(
     .bind(partner.id, JSON.stringify(sites))
     .all<{ ref: string; site: string; approved_at: string; last_used_at: string | null }>()
   const list = results.length
-    ? `<table><thead><tr><th>Site</th><th>Connected</th><th>Last read</th><th></th></tr></thead><tbody>
-${results
-  .map(
-    (
-      g,
-    ) => `<tr><td>${esc(host(g.site))}</td><td>${esc(day(g.approved_at))}</td><td>${g.last_used_at ? esc(day(g.last_used_at)) : "not read yet"}</td>
-<td><form method="post" action="/portal/connect/revoke"><input type="hidden" name="ref" value="${esc(g.ref)}"><button class="secondary">Disconnect</button></form></td></tr>`,
-  )
-  .join("\n")}
-</tbody></table>`
+    ? table(
+        ["Site", "Connected", "Last read", ""],
+        results.map((g) => [
+          esc(host(g.site)),
+          esc(day(g.approved_at)),
+          g.last_used_at ? esc(day(g.last_used_at)) : "not read yet",
+          `<form method="post" action="/portal/connect/revoke"><input type="hidden" name="ref" value="${esc(g.ref)}"><button class="secondary">Disconnect</button></form>`,
+        ]),
+      )
     : `<p class="muted">None.</p>`
   const open = sites.filter((site) => !results.some((g) => g.site === site))
   const start = open.length

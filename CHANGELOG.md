@@ -32,6 +32,11 @@ the template's `npm run deploy` applies it before the new code goes up.
   test could be given the same code, and the partner's sales would then earn
   nothing. A partner who already has such a code keeps it, and no test is
   given it.
+- Tables in the portal and the admin can be scrolled sideways with the keyboard
+  on a narrow screen, and the email box on the portal's sign-in page and
+  the box that shows a new feed token have labels.
+- The portal's Account page is no longer wider than a phone when it lists a
+  connected site or a feed token: those tables scroll sideways like the others.
 
 ## 0.3.0
 

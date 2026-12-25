@@ -41,9 +41,10 @@ describe("token list", () => {
       .prepare("SELECT substr(token_hash, 1, 16) AS ref FROM feed_tokens ORDER BY created_at")
       .all() as { ref: string }[]
     const page = await html("/portal/account")
-    expect(page).toContain(`<tr><td>Script &#60;1&#62;</td><td>2026-02-03</td><td>not used yet</td>
-<td><form method="post" action="/portal/feed-token/revoke"><input type="hidden" name="ref" value="${refs[0]!.ref}"><button class="secondary">Revoke</button></form></td></tr>
-<tr><td>Dashboard</td><td>2026-02-05</td><td>2026-02-06</td>`)
+    expect(page).toContain(
+      `<tr><td>Script &#60;1&#62;</td><td>2026-02-03</td><td>not used yet</td><td><form method="post" action="/portal/feed-token/revoke"><input type="hidden" name="ref" value="${refs[0]!.ref}"><button class="secondary">Revoke</button></form></td></tr><tr><td>Dashboard</td><td>2026-02-05</td><td>2026-02-06</td>`,
+    )
+    expect(page).toContain('<div class="table" tabindex="0"><table><thead><tr><th>Token</th>')
     expect(page).toContain(`name="ref" value="${refs[1]!.ref}"`)
     expect(page).not.toContain("No token yet.")
     expect(page).not.toContain(token)
@@ -69,6 +70,7 @@ describe("creating a token", () => {
     const page = await res.text()
     expect(page).toContain(title("Account"))
     expect(page).toContain("Your new feed token, My dashboard. Copy it now")
+    expect(page).toMatch(/<input id="feed-token"[^>]* aria-label="Your new feed token">/)
     // No status banner above it.
     expect(page).toContain("<main>\n<h1>Account</h1>")
     expect(page).toContain("<tr><td>My dashboard</td>")

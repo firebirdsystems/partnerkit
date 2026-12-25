@@ -145,6 +145,10 @@ describe("table", () => {
   it("has no numeric columns by default", () => {
     expect(table(["A", "B"], [["1", "2"]])).not.toContain("num")
   })
+
+  it("can be reached by the keyboard, to scroll it on a narrow screen", () => {
+    expect(table(["A"], [["1"]])).toMatch(/^<div class="table" tabindex="0"><table>/)
+  })
 })
 
 describe("errorPage", () => {

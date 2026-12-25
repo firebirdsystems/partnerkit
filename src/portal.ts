@@ -178,7 +178,7 @@ function loginPage(req: Request, env: Env, url: URL): Response {
 <h1>Partner sign-in</h1>
 <p class="muted">Enter the email your partner account uses. We'll send a link that signs you in; there's no password.</p>
 <form class="stack" method="post" action="/portal/login">
-  <input name="email" type="email" placeholder="you@example.com" required autocomplete="email">
+  <label>Email <input name="email" type="email" placeholder="you@example.com" required autocomplete="email"></label>
   <button>Email me a sign-in link</button>
 </form>
 <p class="muted">Not a partner yet? <a href="${esc(siteUrl(env, programPath()))}">Apply here</a>.</p>`,
@@ -725,19 +725,18 @@ async function accountPage(
     .all<{ ref: string; label: string; created_at: string; last_used_at: string | null }>()
   const freshSection = fresh
     ? `<p class="msg">Your new feed token, ${esc(fresh.label)}. Copy it now: it won't be shown again.</p>
-<div class="copy"><input id="feed-token" class="token" readonly value="${esc(fresh.token)}"><button type="button" data-copy="feed-token">Copy</button></div>`
+<div class="copy"><input id="feed-token" class="token" readonly value="${esc(fresh.token)}" aria-label="Your new feed token"><button type="button" data-copy="feed-token">Copy</button></div>`
     : ""
   const list = tokens.length
-    ? `<table><thead><tr><th>Token</th><th>Created</th><th>Last used</th><th></th></tr></thead><tbody>
-${tokens
-  .map(
-    (
-      t,
-    ) => `<tr><td>${esc(t.label)}</td><td>${esc(day(t.created_at))}</td><td>${t.last_used_at ? esc(day(t.last_used_at)) : "not used yet"}</td>
-<td><form method="post" action="/portal/feed-token/revoke"><input type="hidden" name="ref" value="${esc(t.ref)}"><button class="secondary">Revoke</button></form></td></tr>`,
-  )
-  .join("\n")}
-</tbody></table>`
+    ? table(
+        ["Token", "Created", "Last used", ""],
+        tokens.map((t) => [
+          esc(t.label),
+          esc(day(t.created_at)),
+          t.last_used_at ? esc(day(t.last_used_at)) : "not used yet",
+          `<form method="post" action="/portal/feed-token/revoke"><input type="hidden" name="ref" value="${esc(t.ref)}"><button class="secondary">Revoke</button></form>`,
+        ]),
+      )
     : `<p class="muted">No token yet.</p>`
   return render(
     "Account",
