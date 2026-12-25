@@ -18,7 +18,6 @@ const RELEASED: Record<string, string> = {
   "0005_test_referrals.sql": "eaac06f1847dfe6def17271da9bf9284a4a4d92b9092f0e4afb9192d8c2620b7",
   "0006_paypal_files.sql": "85df7a0338a2859e9a13f61c791ad9e0d93f4de7ddbcfd92cde39784465d5147",
   "0007_campaigns.sql": "984e7a2ffdff9eb35494a97b4980e1d56738dbd1fa1fefa8c76893eb07a252bf",
-  // Not released yet: it can still change, and this hash with it, until it is.
   "0008_terms.sql": "f0a28f032089166ae50c2b9f78ad2ee8b2839b60ee362f8346c6b666de7bd521",
 }
 const DIR = path.resolve(import.meta.dirname, "../schema")

@@ -8,7 +8,7 @@ include breaking changes; each one is called out here.
 A release that changes the database adds a file to `schema/`. Deploying with
 the template's `npm run deploy` applies it before the new code goes up.
 
-## Unreleased
+## 0.6.0
 
 - **Fixed amounts.** A product's terms can pay `amounts: { usd: 1500 }` for
   each payment in place of a percentage, with an amount for each currency you
@@ -16,6 +16,10 @@ the template's `npm run deploy` applies it before the new code goes up.
   is.
 - **First payment only.** `payments: 1` in place of `months` pays on a
   customer's first payment and none after it.
+- For both, a payment is a subscription's first invoice or a renewal. An
+  invoice between them, for an added seat or a change of plan, earns nothing
+  and isn't the first payment. A percentage for some months pays its share of
+  every invoice, as before.
 - See [Commission terms](docs/terms.md). Every existing config works as it
   is. **Moving a running product from `months` to `payments: 1` ends the
   commission on its running subscriptions at their next renewal**, as
