@@ -10,13 +10,15 @@ the template's `npm run deploy` applies it before the new code goes up.
 
 ## Unreleased
 
+## 0.4.0
+
 - The Payouts page in the admin makes a file for PayPal Payouts, one for each
   currency, with every balance you can pay now. Upload it to PayPal to send the
   payments together, then record each one with its transaction id as before.
   The admin remembers the file until every payment in it is recorded: each is
   recorded at the amount and to the address in the file, and no second file is
-  made in that currency meanwhile, so no balance is sent twice. Adds
-  `schema/0006_paypal_files.sql`.
+  made in that currency meanwhile, so no balance is sent twice. The template's
+  README has the details under "Payouts and public totals".
 - A Test page in the admin shows whether a partner's sale would reach you. It
   gives you the link of a made-up partner; you open it and buy, and it shows
   which steps worked, from the link to the commission, and what to fix in one
@@ -26,7 +28,8 @@ the template's `npm run deploy` applies it before the new code goes up.
   promotion code tests the tracking, and a payment you refund tests the
   commission too. It works in production, with live events, and adds nothing to
   the ledger or to any total. The admin's first page says which products have
-  neither a sale nor a test that worked. Adds `schema/0005_test_referrals.sql`.
+  neither a sale nor a test that worked. The template's README has the details
+  under "Testing a referral".
 - A code shaped like a test referral's (`test-` and ten letters or digits) can
   no longer be given to a partner, whether or not a test has had it: a later
   test could be given the same code, and the partner's sales would then earn
@@ -37,6 +40,12 @@ the template's `npm run deploy` applies it before the new code goes up.
   the box that shows a new feed token have labels.
 - The portal's Account page is no longer wider than a phone when it lists a
   connected site or a feed token: those tables scroll sideways like the others.
+- **Database:** `schema/0005_test_referrals.sql` adds the tables `test_runs`
+  and `test_events`, and `schema/0006_paypal_files.sql` adds the table
+  `paypal_file_rows`. The template's `npm run deploy` applies them. If you
+  deploy another way, apply them before the new code: without `0006`, the
+  Payouts page doesn't open and no payout can be recorded. Without `0005`,
+  sales are recorded, and the Test page doesn't work.
 
 ## 0.3.0
 

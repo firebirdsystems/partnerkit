@@ -1,6 +1,6 @@
 {
   "name": "partnerkit",
-  "version": "0.3.0",
+  "version": "0.4.0",
   "description": "A partner (affiliate) program as one Cloudflare Worker on your own account: commissions from Stripe, a partner portal and an admin.",
   "keywords": [
     "affiliate",
