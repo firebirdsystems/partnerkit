@@ -21,8 +21,15 @@ afterEach(() => vi.restoreAllMocks())
 /** Waits for work the Worker deferred with ctx.waitUntil. */
 const settle = () => new Promise((r) => setTimeout(r, 200))
 
-/** A different client address per test, because the limiters' counts outlive a test. */
-const ip = () => `203.0.113.${Math.floor(Math.random() * 250) + 1}`
+/** A client address no other test has used, because the limiters' counts outlive a test. */
+let addresses = 0
+const ip = () => `203.0.113.${++addresses}`
+
+/** The local limiters start again on each minute of the clock. Waits if the next is too close. */
+const clearOfTheMinute = async () => {
+  const left = 60_000 - (Date.now() % 60_000)
+  if (left < 2000) await new Promise((r) => setTimeout(r, left + 50))
+}
 
 const apply = (fields: Record<string, string>, headers: Record<string, string> = {}) =>
   SELF.fetch(`${ORIGIN}/apply`, {
@@ -97,6 +104,7 @@ describe("POST /apply, as the company site's form posts it", () => {
   })
 
   it("is limited per client address by APPLY_LIMITER (3 a minute)", async () => {
+    await clearOfTheMinute()
     const from = ip()
     const statuses = []
     for (let i = 0; i < 4; i++)
@@ -118,6 +126,7 @@ describe("POST /apply, as the company site's form posts it", () => {
 
 describe("portal sign-in on real D1", () => {
   it("limits link requests per client address with LOGIN_LIMITER (5 a minute)", async () => {
+    await clearOfTheMinute()
     const from = ip()
     const ask = () =>
       SELF.fetch(`${ORIGIN}/portal/login`, {
