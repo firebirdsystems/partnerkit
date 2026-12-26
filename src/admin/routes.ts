@@ -2,13 +2,14 @@
 
 import { accessEmail } from "../access"
 import { productName } from "../config"
-import type { Env } from "../env"
+import type { Env, ExecutionContext } from "../env"
 import { back, banner } from "../html"
 import { json, readForm } from "../http"
 import { forgetFile } from "../paypal-file"
 import { type Route, route } from "../routes"
 import { rememberOrigin } from "../summary"
 import { render } from "./layout"
+import { NOTICE_PATH, continueNotice, noticeAction, noticePage, noticesPage } from "./notices"
 import { type Field, PARTNER_ACTIONS, type PartnerAction, addPartner, partnerAction } from "./partner-actions"
 import { overview, partnerPage } from "./partners"
 import { makePaypalFile, payout, payoutsPage, paypalFile } from "./payouts"
@@ -17,6 +18,7 @@ import { TEST_PATH, testAction, testPage, testsPage } from "./test"
 
 interface PageRequest {
   env: Env
+  origin: string
   query: URLSearchParams
   /** The message a redirect left for this page. */
   flash: string
@@ -31,6 +33,8 @@ const PAGES: Route<PageRequest>[] = [
   ["/admin/campaigns.csv", ({ env, query }) => campaignsCsv(env, query)],
   ["/admin/reversed", ({ env, flash }) => reversedPage(env, flash)],
   ["/admin/unrecorded", ({ env }) => unrecordedPage(env)],
+  ["/admin/email", ({ env, origin, query, flash }) => noticesPage(env, origin, query, flash)],
+  [NOTICE_PATH, ({ env, flash }, id) => noticePage(env, flash, id)],
   ["/admin/test", async ({ env }) => render("Test referrals", await testsPage(env))],
   [
     TEST_PATH,
@@ -47,6 +51,7 @@ const PAGES: Route<PageRequest>[] = [
 
 interface FormRequest {
   env: Env
+  ctx: ExecutionContext
   origin: string
   /** The signed-in admin's email. */
   admin: string
@@ -70,10 +75,12 @@ const FORMS: Route<FormRequest>[] = [
       return back("/admin/payouts", "msg", "Forgot the file. Its balances can go in a new one.")
     },
   ],
+  ["/admin/email", ({ env, ctx, admin, field }) => noticeAction(env, ctx, admin, field)],
+  [NOTICE_PATH, ({ env, ctx, field }, id) => continueNotice(env, ctx, id, field("step"))],
   [TEST_PATH, ({ env, field }, product) => testAction(env, product, field("action"))],
 ]
 
-export async function handleAdmin(req: Request, env: Env): Promise<Response> {
+export async function handleAdmin(req: Request, env: Env, ctx: ExecutionContext): Promise<Response> {
   if (!env.DB || !env.ACCESS_TEAM_DOMAIN || !env.ACCESS_AUD) return json({ error: "Not configured." }, 503)
   const admin = await accessEmail(req, env).catch((err) => {
     console.error("[admin] Access check failed:", (err as Error).message)
@@ -86,13 +93,13 @@ export async function handleAdmin(req: Request, env: Env): Promise<Response> {
 
   if (req.method === "GET") {
     await rememberOrigin(env, url.origin)
-    return route(PAGES, path, { env, query: url.searchParams, flash: banner(req, url) })
+    return route(PAGES, path, { env, origin: url.origin, query: url.searchParams, flash: banner(req, url) })
   }
   if (req.method === "POST") {
     // The Access cookie is sent with a form posted from another site, so require this origin.
     const field = await readForm(req, [url.origin])
     if (field instanceof Response) return field
-    return route(FORMS, path, { env, origin: url.origin, admin, field })
+    return route(FORMS, path, { env, ctx, origin: url.origin, admin, field })
   }
   return new Response("Method not allowed", { status: 405 })
 }

@@ -4,7 +4,8 @@
  * can't reveal who is a partner.
  */
 
-import { programPath, thanksPath } from "./config"
+import { acceptOnApplication } from "./agreement"
+import { program, programPath, thanksPath } from "./config"
 import { applicationEmail, sendEmail, type ExistingApplication } from "./email"
 import { normalizeCode } from "./codes"
 import { siteUrl, type Env, type ExecutionContext } from "./env"
@@ -36,17 +37,28 @@ export async function handleApply(req: Request, env: Env, ctx: ExecutionContext)
   const fields = partnerFields(field)
   if (!fields) return problem(env, PARTNER_FIELDS_HELP, 400)
   const { name, email, paypal } = fields
+  const agreement = program().agreement
+  if (agreement && field("agreement") !== agreement.version)
+    return problem(
+      env,
+      "Please agree to the partner terms to apply. If you did, they have changed since the page loaded: go back, reload it and try again.",
+      400,
+    )
   const about = field("about").slice(0, MAX_ABOUT)
   // Only a hint for the admin. An invalid code isn't stored, but the email shows what was typed.
   const typedCode = field("code").replace(/\s+/g, " ").trim().slice(0, MAX_TYPED_CODE)
   const requestedCode = normalizeCode(typedCode)
 
-  const { meta } = await env.DB.prepare(
+  const stamp = now()
+  const insert = env.DB.prepare(
     `INSERT INTO partners (name, email, paypal_email, status, notes, requested_code, created_at) VALUES (?, ?, ?, 'pending', ?, ?, ?)
        ON CONFLICT (email) DO NOTHING`,
-  )
-    .bind(name, email, paypal, about ? `Application: ${about}` : null, requestedCode, now())
-    .run()
+  ).bind(name, email, paypal, about ? `Application: ${about}` : null, requestedCode, stamp)
+  // Together, so no application is stored without its acceptance.
+  const [{ meta }] = await env.DB.batch([
+    insert,
+    ...(agreement ? [acceptOnApplication(env.DB, agreement, email, stamp)] : []),
+  ])
 
   // Sent after the response either way, so timing doesn't show whether the email was on file.
   const adminEmail = env.ADMIN_EMAIL

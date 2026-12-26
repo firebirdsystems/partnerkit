@@ -10,6 +10,7 @@ import { CONNECT_PATH, clearGrants, handleConnect } from "./connect"
 import type { Env, ExecutionContext } from "./env"
 import { json } from "./http"
 import { handleFeed } from "./feed"
+import { resumeNotices } from "./notices"
 import { handlePortal } from "./portal"
 import { handleProgramInfo, isProgramInfo, sweepRan } from "./program-info"
 import { handleProgramPage, isProgramPage, warnIfPageShadowed } from "./program-page"
@@ -23,7 +24,7 @@ function fixedRoute(req: Request, env: Env, ctx: ExecutionContext): Response | P
   const webhook = /^\/webhooks\/([a-z][a-z0-9_]*)$/.exec(pathname)?.[1]
   if (req.method === "POST" && webhook) return handleWebhook(req, env, webhook)
 
-  if (pathname === "/admin" || pathname.startsWith("/admin/")) return handleAdmin(req, env)
+  if (pathname === "/admin" || pathname.startsWith("/admin/")) return handleAdmin(req, env, ctx)
   if (pathname === "/portal" || pathname.startsWith("/portal/")) return handlePortal(req, env, ctx)
   if (pathname.startsWith("/feed/v1/")) return handleFeed(req, env, ctx)
   if (pathname === CONNECT_PATH) return handleConnect(req, env, ctx)
@@ -62,8 +63,10 @@ const worker = {
       console.error("[sweep] failed:", (err as Error).message)
       throw err
     }
-    // After the sweep, so it counts what has just become payable. It logs its own errors.
+    // Both log their own errors. The summary follows the sweep, to count what has just become payable,
+    // and comes before the partner emails, which can use up the requests a run may make.
     await sendSummary(env)
+    await resumeNotices(env)
   },
 }
 

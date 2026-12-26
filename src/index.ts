@@ -7,6 +7,7 @@ import service from "./service"
 export { PartnerLookup } from "./lookup-entrypoint"
 export {
   checkProgram,
+  type AgreementConfig,
   type LookColors,
   type LookConfig,
   type ProductConfig,

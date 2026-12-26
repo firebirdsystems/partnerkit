@@ -47,10 +47,13 @@ ${html}</div></div>`
 }
 
 /** Sends one message. Logs and returns false if email isn't configured or the send fails. */
-export async function sendEmail(env: Env, msg: Message): Promise<boolean> {
+export const sendEmail = async (env: Env, msg: Message): Promise<boolean> => (await trySend(env, msg)) === "sent"
+
+/** As sendEmail. "no_requests" is when this run may make no more requests, so the message was never offered. */
+export async function trySend(env: Env, msg: Message): Promise<"sent" | "failed" | "no_requests"> {
   if (!env.EMAIL || !env.EMAIL_FROM) {
     console.error(`[email] not configured; "${msg.subject}" not sent`)
-    return false
+    return "failed"
   }
   try {
     await env.EMAIL.send({
@@ -61,11 +64,12 @@ export async function sendEmail(env: Env, msg: Message): Promise<boolean> {
       html: emailHtml(msg),
       ...(msg.replyTo ? { replyTo: msg.replyTo } : {}),
     })
-    return true
+    return "sent"
   } catch (err) {
     const e = err as Error & { code?: string }
     console.error(`[email] "${msg.subject}" failed: ${e.code ?? ""} ${e.message}`)
-    return false
+    // Cloudflare's words when a run is over its limit.
+    return /too many subrequests/i.test(e.message) ? "no_requests" : "failed"
   }
 }
 

@@ -62,6 +62,8 @@ td.num, th.num { text-align:right; font-variant-numeric:tabular-nums; }
 .err { border-color:var(--bad); }
 form.inline { display:inline-flex; gap:6px; flex-wrap:wrap; align-items:center; margin:0; }
 form.stack { display:grid; gap:8px; max-width:420px; background:var(--card); border:1px solid var(--border); padding:16px; border-radius:8px; }
+form.wide { max-width:720px; }
+form.wide input, form.wide textarea, form.wide select { display:block; width:100%; margin-top:4px; }
 input, textarea, select { background:var(--bg); color:var(--text); border:1px solid var(--border); border-radius:6px; padding:6px 8px; font:inherit; }
 button { background:var(--accent); color:var(--on-accent); border:0; border-radius:6px; padding:6px 12px; font:inherit; font-weight:600; cursor:pointer; }
 button.secondary { background:transparent; color:var(--muted); border:1px solid var(--border); }

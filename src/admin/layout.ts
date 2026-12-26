@@ -8,6 +8,7 @@ const NAV: [string, string][] = [
   ["/admin/campaigns", "Campaigns"],
   ["/admin/reversed", "Reversed"],
   ["/admin/unrecorded", "Not recorded"],
+  ["/admin/email", "Email partners"],
   ["/admin/test", "Test"],
   ["/admin/year", "By year"],
 ]

@@ -1,6 +1,6 @@
 /** Payable balances, the PayPal file, and recording a payout. */
 
-import { minimumPayout, recordPayout } from "../commissions"
+import { isFinalBalance, minimumPayout, recordPayout } from "../commissions"
 import { payoutEmail, sendEmail } from "../email"
 import type { Env } from "../env"
 import { back, day, esc, money, table } from "../html"
@@ -25,13 +25,17 @@ interface PayableRow {
   currency: string
   payable: number
   n: number
+  status: string
+  /** 1 if this is the last balance of a partner who has left, which has no minimum. */
+  final: number
 }
 
 /** Each partner's payable balance by currency, largest first. */
 async function payableBalances(env: Env): Promise<PayableRow[]> {
   const { results } = await env
     .DB!.prepare(
-      `SELECT p.id, p.name, p.paypal_email, p.paypal_changed_at, c.currency, SUM(c.amount_cents) AS payable, COUNT(*) AS n
+      `SELECT p.id, p.name, p.paypal_email, p.paypal_changed_at, c.currency, SUM(c.amount_cents) AS payable, COUNT(*) AS n,
+         p.status, ${isFinalBalance("p.id", "c.currency")} AS final
        FROM commissions c JOIN partners p ON p.id = c.partner_id
        WHERE c.state = 'payable' GROUP BY p.id, c.currency ORDER BY payable DESC, p.id`,
     )
@@ -99,31 +103,33 @@ export async function payoutsPage(env: Env, flash: string): Promise<Response> {
   const fromFile = (id: number, currency: string, w: FileRow) =>
     `${recordForm(id, w.email, currency, w.cents, files.get(currency)!.at)} <span class="muted">${money(w.cents, currency)} to ${esc(w.email)} in the file of ${esc(day(files.get(currency)!.at))}</span>`
 
-  const rows = results.map((r) => {
-    const minimum = minimumPayout(r.currency)
-    const due = r.payable >= minimum
-    const heldUntil = paypalHeldUntil(r.paypal_changed_at)
+  const action = (r: PayableRow): string => {
     const w = sent(r.id, r.currency)
-    const action = w
-      ? fromFile(r.id, r.currency, w)
-      : !due
-        ? `<span class="muted">below ${money(minimum, r.currency)}; rolls over</span>`
-        : !r.paypal_email
-          ? `<span class="state-reversed">no PayPal email</span>`
-          : heldUntil
-            ? `<span class="state-reversed">PayPal email changed in the portal; held until ${esc(day(heldUntil))} (see their page)</span>`
-            : recordForm(r.id, r.paypal_email, r.currency, r.payable) +
-              (files.has(r.currency) || inPaypalFile(r)
-                ? ""
-                : ` <span class="muted">not for a file; pay by hand</span>`)
-    return [
-      `<a href="/admin/partners/${r.id}">${esc(r.name)}</a>`,
-      esc(r.paypal_email ?? ""),
-      String(r.n),
-      money(r.payable, r.currency),
-      action,
-    ]
-  })
+    if (w) return fromFile(r.id, r.currency, w)
+    const minimum = minimumPayout(r.currency)
+    const under = r.payable < minimum
+    if (under && !(r.final && r.payable > 0)) {
+      const later =
+        r.status === "disabled" && r.payable > 0 ? "can be paid once nothing of theirs is held" : "rolls over"
+      return `<span class="muted">below ${money(minimum, r.currency)}; ${later}</span>`
+    }
+    if (!r.paypal_email) return `<span class="state-reversed">no PayPal email</span>`
+    const heldUntil = paypalHeldUntil(r.paypal_changed_at)
+    if (heldUntil)
+      return `<span class="state-reversed">PayPal email changed in the portal; held until ${esc(day(heldUntil))} (see their page)</span>`
+    const form = recordForm(r.id, r.paypal_email, r.currency, r.payable)
+    if (under) return `${form} <span class="muted">final payout, under the minimum; pay by hand</span>`
+    if (files.has(r.currency) || inPaypalFile(r)) return form
+    return `${form} <span class="muted">not for a file; pay by hand</span>`
+  }
+
+  const rows = results.map((r) => [
+    `<a href="/admin/partners/${r.id}">${esc(r.name)}</a>`,
+    esc(r.paypal_email ?? ""),
+    String(r.n),
+    money(r.payable, r.currency),
+    action(r),
+  ])
 
   // A payment in a file whose balance has since gone, to a refund, still has to be recorded.
   const gone = [...files.values()].flatMap((f) =>

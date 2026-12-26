@@ -8,6 +8,25 @@ include breaking changes; each one is called out here.
 A release that changes the database adds a file to `schema/`. Deploying with
 the template's `npm run deploy` applies it before the new code goes up.
 
+## Unreleased
+
+- **Partner terms.** `agreement: { url, version }` in the program config names
+  your own terms. Applicants must accept them, the portal asks partners who
+  haven't accepted the current version, and the admin shows who accepted what,
+  and when. Off by default. If the application form is on your own site, add
+  the checkbox there before you deploy the setting, or applications are
+  refused. See [Partner terms](docs/agreement.md), which has
+  [sample terms](docs/sample-partner-terms.md) to start from.
+- **Email partners.** The admin can email every active partner, or those who
+  haven't accepted the current terms, with a preview first. See
+  [Emailing your partners](docs/agreement.md#emailing-your-partners).
+- **Final payouts.** The minimum no longer applies to the last balance of a
+  partner you have disabled, once nothing of theirs is held. The Payouts page
+  offers to record it, and the weekly email mentions it once.
+- **Database:** adds `0009_agreements_and_notices.sql`. `npm run deploy`
+  applies it. If you deploy another way, apply it first: without it the weekly
+  email stops, and so do Email partners and `agreement`.
+
 ## 0.6.0
 
 - **Fixed amounts.** A product's terms can pay `amounts: { usd: 1500 }` for

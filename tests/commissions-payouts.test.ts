@@ -90,7 +90,7 @@ describe("recordPayout", () => {
     const changed = {
       ok: false,
       error:
-        "The payable balance changed since the page loaded, or is below the minimum payout. Reload and check before recording.",
+        "The payable balance changed since the page loaded, or is below the minimum payout. Reload and check before recording. If you have already sent the money, record it on the partner's page.",
       balanceCents: 3000,
     }
     expect(await recordPayout(t.env, t.partner, "usd", "PP-1", "a@x", 2999)).toEqual(changed)

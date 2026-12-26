@@ -46,6 +46,12 @@ A balance under $25 rolls over to the next month. `minimumPayout: 50` in
 `program.config.ts` makes that $50; the portal and the program page show the
 amount you set. Partners get an email each time you record a payout.
 
+The minimum doesn't apply to a partner who has left. Once you have disabled
+them and nothing of theirs in that currency is still held, the Payouts page
+offers to record what is left, however small. It isn't put in a PayPal file:
+pay it by hand. If you disabled someone for breaking your terms, decide what
+you owe them before you pay.
+
 To pay several partners at once, the Payouts page makes a file for each
 currency that PayPal Payouts takes as an upload (PayPal has to turn Payouts on
 for your account). It holds the balances you can pay now: at or above the

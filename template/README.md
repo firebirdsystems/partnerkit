@@ -150,6 +150,8 @@ promotion code, or a payment you refund. Nothing is added to the ledger.
   months or the first payment only
 - [Payouts and what needs you](https://github.com/firebirdsystems/partnerkit/blob/main/docs/payouts.md): the weekly email, sales that
   weren't recorded, PayPal files, and public totals
+- [Partner terms](https://github.com/firebirdsystems/partnerkit/blob/main/docs/agreement.md): having partners accept your terms, sample terms
+  to start from, and emailing your partners
 - [The program page, colors and wording](https://github.com/firebirdsystems/partnerkit/blob/main/docs/customizing.md)
 - [Promotion codes](https://github.com/firebirdsystems/partnerkit/blob/main/docs/promotion-codes.md): crediting a partner without a link
 - [Campaigns and click counts](https://github.com/firebirdsystems/partnerkit/blob/main/docs/campaigns.md): which of a partner's links

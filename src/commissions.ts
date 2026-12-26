@@ -891,6 +891,15 @@ export type PayoutResult =
 export const PAYOUT_DIFFERENCE = "Payout difference"
 
 /**
+ * SQL that is true when a balance is a partner's last, so the minimum doesn't apply: they are
+ * disabled, so no new sale will add to it, and nothing in the currency is still held. Arguments are
+ * columns or bind parameters.
+ */
+export const isFinalBalance = (partnerId: string, currency: string) =>
+  `(EXISTS (SELECT 1 FROM partners fp WHERE fp.id = ${partnerId} AND fp.status = 'disabled')
+    AND NOT EXISTS (SELECT 1 FROM commissions fc WHERE fc.partner_id = ${partnerId} AND fc.currency = ${currency} AND fc.state = 'held'))`
+
+/**
  * Records a payout already sent through PayPal, marking all the partner's payable rows in that
  * currency paid. The sum and the update share a transaction.
  *
@@ -952,7 +961,7 @@ export async function recordPayout(
                RETURNING amount_cents`
             : `INSERT INTO payouts (id, partner_id, amount_cents, currency, paypal_ref, paid_at, created_by)
                SELECT ?1, ?2, total, ?3, ?4, ?5, ?6 FROM (${balance.replace("SUM(amount_cents)", "SUM(amount_cents) AS total")})
-               WHERE total >= ?7 AND (?8 IS NULL OR total = ?8) AND (?9 IS NULL OR ${FILE_ROW.waiting("total")})
+               WHERE total >= CASE WHEN ${isFinalBalance("?2", "?3")} THEN 1 ELSE ?7 END AND (?8 IS NULL OR total = ?8) AND (?9 IS NULL OR ${FILE_ROW.waiting("total")})
                RETURNING amount_cents`,
         )
         .bind(id, partnerId, currency, paypalRef, stamp, createdBy, minimumPayout(currency), expectedCents, fileAt),
@@ -1003,7 +1012,7 @@ export async function recordPayout(
     return {
       ok: false,
       error:
-        "The payable balance changed since the page loaded, or is below the minimum payout. Reload and check before recording.",
+        "The payable balance changed since the page loaded, or is below the minimum payout. Reload and check before recording. If you have already sent the money, record it on the partner's page.",
       ...(balanceCents !== expectedCents && { balanceCents }),
     }
   }

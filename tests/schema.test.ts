@@ -19,6 +19,7 @@ const RELEASED: Record<string, string> = {
   "0006_paypal_files.sql": "85df7a0338a2859e9a13f61c791ad9e0d93f4de7ddbcfd92cde39784465d5147",
   "0007_campaigns.sql": "984e7a2ffdff9eb35494a97b4980e1d56738dbd1fa1fefa8c76893eb07a252bf",
   "0008_terms.sql": "f0a28f032089166ae50c2b9f78ad2ee8b2839b60ee362f8346c6b666de7bd521",
+  "0009_agreements_and_notices.sql": "c34806b5711810aa25c0c3791a9e065064de9cd15f977ac10e50284226adb6c0",
 }
 const DIR = path.resolve(import.meta.dirname, "../schema")
 const names = () =>

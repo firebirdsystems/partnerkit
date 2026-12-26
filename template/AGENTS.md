@@ -28,6 +28,9 @@ Don't guess these, and don't keep the example's values without asking:
   These are promises to partners. Changing them on a running program can end
   commissions partners were promised: read "Changing terms on a running
   program" there first.
+- Whether they have terms for partners to accept (`agreement.md`). The sample
+  is only a starting point: don't publish it, or fill in its choices, without
+  them, and tell them to have a lawyer review it.
 - Whether each sale is a subscription or a one-time purchase, and which
   products share a Stripe account.
 - Whether email goes through Cloudflare (Workers Paid plan) or another service.

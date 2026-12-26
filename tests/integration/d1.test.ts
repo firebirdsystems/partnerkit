@@ -23,6 +23,7 @@ describe("the schema on D1", () => {
       )
     ).map((t) => t.name)
     expect(tables).toEqual([
+      "agreements",
       "charges",
       "clicks",
       "codes",
@@ -35,6 +36,8 @@ describe("the schema on D1", () => {
       "grants",
       "heartbeats",
       "login_links",
+      "notice_recipients",
+      "notices",
       "partner_amounts",
       "partner_rates",
       "partners",

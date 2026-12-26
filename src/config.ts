@@ -135,6 +135,17 @@ export interface LookConfig {
   css?: string
 }
 
+/** The program's own terms, which you write and host. docs/agreement.md says what partnerkit does with them. */
+export interface AgreementConfig {
+  /** The terms' address, over https. Keep each version you publish: partnerkit records this address, not the text. */
+  url: string
+  /**
+   * Names this version, like "2027-01-15": up to 40 letters, digits, - . or _. A new one asks every partner to accept
+   * again. Your own application form's checkbox must send the same text.
+   */
+  version: string
+}
+
 export interface ProgramConfig {
   /** The company running the program, like "Example Co". */
   company: string
@@ -163,6 +174,8 @@ export interface ProgramConfig {
    * and weren't recorded. At most once a week, from the daily run, and not when there is nothing. Default: true.
    */
   weeklySummary?: boolean
+  /** Terms that applicants must accept and partners are asked to. Default: none, and nothing is recorded. */
+  agreement?: AgreementConfig
   /** Logos and other files partners may use, and a note on using them, on the portal's links page. */
   materials?: MaterialsConfig
   /** Colors, logo and CSS for the portal, the admin and the built-in program page. Emails take the logo and accent. */
@@ -219,6 +232,7 @@ export function checkProgram(config: ProgramConfig): ProgramConfig {
     fail("showTotals must be true or false")
   if (config.weeklySummary !== undefined && typeof config.weeklySummary !== "boolean")
     fail("weeklySummary must be true or false")
+  if (config.agreement !== undefined) checkAgreement(config.agreement, fail)
   if (config.materials !== undefined) checkMaterials(config.materials, fail)
   if (config.look !== undefined) checkLook(config.look, fail)
   if (config.connect !== undefined) {
@@ -306,6 +320,16 @@ function checkTerms(p: ProductConfig, at: string, fail: (what: string) => never)
   if (p.sale === "one_time" && t.months !== null) fail(`${at}.months must be null for a one_time product`)
   if (t.payments !== undefined && t.payments !== 1) fail(`${at}.payments can only be 1, for the first payment only`)
   if (!wholeFrom(t.holdDays, 0)) fail(`${at}.holdDays must be a whole number of days, 0 or more`)
+}
+
+function checkAgreement(agreement: AgreementConfig, fail: (what: string) => never) {
+  if (typeof agreement !== "object" || agreement === null || Array.isArray(agreement))
+    fail("agreement must be an object with a url and a version")
+  for (const key of Object.keys(agreement))
+    if (key !== "url" && key !== "version") fail(`agreement.${key} is not a setting`)
+  if (!httpsUrl(agreement.url)) fail("agreement.url must be an https URL")
+  if (typeof agreement.version !== "string" || !/^[A-Za-z0-9._-]{1,40}$/.test(agreement.version))
+    fail('agreement.version must be up to 40 letters, digits, - . or _, like "2027-01-15"')
 }
 
 function checkMaterials(materials: MaterialsConfig, fail: (what: string) => never) {

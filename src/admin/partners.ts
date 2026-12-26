@@ -1,5 +1,6 @@
 /** The partner list and one partner's page. */
 
+import { agreementRecord } from "../agreement"
 import { untestedNotice } from "./test"
 import { CODE_PATTERN } from "../codes"
 import type { CommissionRow } from "../commissions"
@@ -65,7 +66,8 @@ const applicationForms = (p: Application) => `${approveForm(p)}
 
 export async function overview(env: Env, flash: string): Promise<Response> {
   const db = env.DB!
-  const [{ results: partners }, balances, untestedNote] = await Promise.all([
+  const agreement = program().agreement
+  const [{ results: partners }, balances, untestedNote, { results: accepted }] = await Promise.all([
     db
       .prepare(
         `SELECT p.*, (SELECT code FROM codes WHERE partner_id = p.id AND disabled_at IS NULL AND campaign IS NULL) AS code, ${REQUESTED_CLASH}
@@ -74,7 +76,14 @@ export async function overview(env: Env, flash: string): Promise<Response> {
       .all<Application & { code: string | null }>(),
     balancesByPartner(env),
     untestedNotice(env),
+    agreement
+      ? db
+          .prepare("SELECT partner_id FROM agreements WHERE version = ?")
+          .bind(agreement.version)
+          .all<{ partner_id: number }>()
+      : { results: [] },
   ])
+  const agreed = new Set(accepted.map((a) => a.partner_id))
 
   const pending = partners.filter((p) => p.status === "pending")
   const others = partners.filter((p) => p.status !== "pending")
@@ -94,6 +103,7 @@ export async function overview(env: Env, flash: string): Promise<Response> {
     sumCell(balances.get(p.id), "held"),
     sumCell(balances.get(p.id), "payable"),
     sumCell(balances.get(p.id), "paid"),
+    ...(agreement ? [agreed.has(p.id) ? "accepted" : `<span class="muted">not accepted</span>`] : []),
   ])
 
   return render(
@@ -103,7 +113,7 @@ export async function overview(env: Env, flash: string): Promise<Response> {
 <h2>Applications</h2>
 ${table(["Name", "Email", "Applied", "Notes", ""], pendingRows)}
 <h2>Partners</h2>
-${table(["Name", "Code", "Status", "Held", "Payable", "Paid out"], partnerRows, [3, 4, 5])}
+${table(["Name", "Code", "Status", "Held", "Payable", "Paid out", ...(agreement ? ["Current terms"] : [])], partnerRows, [3, 4, 5])}
 <h2>Add a partner</h2>
 <form class="stack" method="post" action="/admin/partners">
   <input name="name" placeholder="Name" required>
@@ -274,7 +284,7 @@ ${table(["Held", "Payable", "Paid out"], [[sumCell(balances, "held"), sumCell(ba
   <label>Notes <textarea name="notes" rows="3">${esc(p.notes ?? "")}</textarea></label>
   <button>Save</button>
 </form>
-<h2>Rates</h2>
+${await agreementRecord(env, id)}<h2>Rates</h2>
 <form class="stack" method="post" action="/admin/partners/${p.id}/rates">
   ${rateFields}
   <span class="muted">Blank uses the program's rate or amount. A change applies to payments recorded after it; recorded rows keep theirs.</span>

@@ -1,0 +1,83 @@
+# Partner terms
+
+Your program should have written terms: what you pay and when, what partners
+may not do, and how either side can end it. You write and publish them.
+partnerkit asks partners to accept them and records that they did.
+
+[Sample partner terms](sample-partner-terms.md) are there to start from. They
+are an example, not legal advice, and nothing in partnerkit publishes them for
+you. Have a lawyer where you do business review what you publish.
+
+These are not the commission terms in `products`, which decide what a sale
+earns. Make sure the two say the same.
+
+## Setting it up
+
+```ts
+agreement: {
+  url: "https://example.com/partners/terms",
+  version: "2027-01-15",
+},
+```
+
+- **Applicants** must tick a box to apply. The built-in program page has it.
+- **Partners** who haven't accepted this version, those you add in the admin
+  included, are asked at the top of the portal's main pages.
+- **The admin** shows on its first page who has accepted the current version,
+  and on each partner's page every version they accepted: when, where, at
+  what address and under which email.
+
+A partner who hasn't accepted can still use the portal, and their links still
+earn. Whether to go on with someone who won't accept is your decision.
+
+partnerkit records the address and version, not the text. Keep a copy of every
+version you publish, best of all at an address of its own.
+
+An email typed into an application isn't proof of who typed it. A partner who
+accepts in the portal has signed in through a link sent to theirs.
+
+## If the application form is on your own site
+
+Add the box to your form. Its value must be the config's `version`:
+
+```html
+<label>
+  <input type="checkbox" name="agreement" value="2027-01-15" required />
+  I agree to the <a href="/partners/terms">partner terms</a>
+</label>
+```
+
+An application without it is refused, so the first time, publish the form
+before you deploy the setting. For a later version, change both together:
+between the two, applicants are asked to reload and try again.
+
+## Changing your terms
+
+1. Publish the new version, and keep the old one.
+2. Change `version` in the config (and `url`, if it moved), and on your own
+   form if you have one. Deploy.
+3. In the admin, under **Email partners**, start from the notice about new
+   terms and say what changed.
+
+Your terms should say how much notice partners get. A new rate applies from
+the deploy, whatever the terms say, so deploy it when the notice is over.
+
+## Emailing your partners
+
+**Email partners** in the admin sends a message to every active partner, or to
+those who haven't accepted the current terms. You see a preview and how many
+it goes to before anything is sent. Each partner gets an email of their own,
+and replies go to `ADMIN_EMAIL`.
+
+Up to 20 go out at once. The daily run sends the next 20 of the oldest notice
+still going out, or you can send them from the notice's page. Each partner is tried once. The page lists any that
+failed, with a button to try them again, and the weekly email tells you too. A
+failed one may still have arrived, if the email service was slow to answer.
+
+Partners disabled before their turn are skipped, and so are those who accept
+the terms before a notice about them reaches them. A notice to partners who
+haven't accepted goes no further once other terms are deployed, and you can
+stop any notice from its page.
+
+It is for news that partners need, such as new terms. It adds no unsubscribe
+link, which the law in many places requires in promotions.

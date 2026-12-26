@@ -4,6 +4,7 @@
  * Every POST must come from this origin; the SameSite=Lax cookie is not relied on for that.
  */
 
+import { acceptInPortal, agreementNotice, agreementSection } from "./agreement"
 import { accountChangedEmail, confirmEmailEmail, loginLinkEmail, sendEmail } from "./email"
 import { program, programName, cookieDays, offeredProducts, productConfig, productName, programPath } from "./config"
 import { CAMPAIGN_NAME_MAX, archiveCampaign, campaignStats, campaignsOf, endingRoom, makeCampaign } from "./campaigns"
@@ -109,13 +110,13 @@ interface PageRequest {
   env: Env
   url: URL
   partner: SessionPartner
-  /** The message a redirect left for this page. */
+  /** The message a redirect left for this page, after any request to accept the partner terms. */
   flash: string
 }
 
 const PAGES: Route<PageRequest>[] = [
   ["/portal", ({ env, partner, flash }) => overview(env, partner, flash)],
-  ["/portal/links", ({ env, partner }) => linksPage(env, partner)],
+  ["/portal/links", ({ env, partner, flash }) => linksPage(env, partner, flash)],
   ["/portal/campaigns", ({ env, partner, url, flash }) => campaignsPage(env, partner, url, flash)],
   ["/portal/referrals", ({ env, partner, url }) => referralsPage(env, partner, url)],
   ["/portal/referrals.csv", ({ env, partner, url }) => referralsCsv(env, partner, url)],
@@ -134,6 +135,7 @@ interface FormRequest {
 }
 
 const FORMS: Route<FormRequest>[] = [
+  ["/portal/agreement", ({ env, partner, field }) => acceptInPortal(env, partner, field)],
   ["/portal/campaigns", ({ env, partner, field }) => newCampaign(env, partner, field("name"), field("ending"))],
   ["/portal/campaigns/archive", ({ env, partner, field }) => setArchived(env, partner, field("code"), true)],
   ["/portal/campaigns/restore", ({ env, partner, field }) => setArchived(env, partner, field("code"), false)],
@@ -179,7 +181,12 @@ export async function handlePortal(req: Request, env: Env, ctx: ExecutionContext
   if (!partner) return req.method === "GET" ? redirect("/portal/login") : new Response("Forbidden", { status: 403 })
 
   return req.method === "GET"
-    ? route(PAGES, path, { env, url, partner, flash: banner(req, url) })
+    ? route(PAGES, path, {
+        env,
+        url,
+        partner,
+        flash: (path.endsWith(".csv") ? "" : await agreementNotice(env, partner)) + banner(req, url),
+      })
     : route(FORMS, path, { env, ctx, origin: url.origin, partner, field })
 }
 
@@ -396,7 +403,7 @@ ${rows
   )
 }
 
-async function linksPage(env: Env, partner: SessionPartner): Promise<Response> {
+async function linksPage(env: Env, partner: SessionPartner, flash: string): Promise<Response> {
   const [code, terms, { results: currencies }] = await Promise.all([
     liveCode(env, partner.id),
     termsFor(env, partner.id),
@@ -408,7 +415,7 @@ async function linksPage(env: Env, partner: SessionPartner): Promise<Response> {
   if (!code)
     return render(
       "Your links",
-      `<h1>Your links</h1><p class="msg err">Your account has no live code. Reply to your welcome email and we'll sort it out.</p>`,
+      `${flash}<h1>Your links</h1><p class="msg err">Your account has no live code. Reply to your welcome email and we'll sort it out.</p>`,
     )
   const products = offeredProducts().map(([, p]) => p)
   const sections = products.map((product, i) => {
@@ -438,7 +445,8 @@ ${samples.join("\n")}</div>`
       : ""
   return render(
     "Your links",
-    `<h1>Your links</h1>
+    `${flash}
+<h1>Your links</h1>
 <p>Your code is <code>${esc(code.toUpperCase())}</code>. Any page on ${products.length === 1 ? "the site" : products.length === 2 ? "either site" : "any of the sites"} works with <code>?ref=${esc(code)}</code> on the end,
 and a reader who arrives through your link is credited to you for ${cookieDays()} days.</p>
 <div class="cards">${sections.join("")}</div>
@@ -685,7 +693,7 @@ async function accountPage(
   <label>PayPal email <span class="muted">(where payouts go)</span> <input name="paypal_email" type="email" value="${esc(partner.paypal_email ?? "")}"></label>
   <button>Save</button>
 </form>
-<h2>Feed</h2>
+${await agreementSection(env, partner.id)}<h2>Feed</h2>
 <p class="muted">For a script or a dashboard that tracks several programs: <code>GET /feed/v1/summary</code>,
 <code>GET /feed/v1/campaigns</code> and <code>GET /feed/v1/commissions</code> on this site, with <code>Authorization: Bearer &lt;token&gt;</code>.
 The fields are listed on <a href="${esc(siteUrl(env, `${programPath()}#feed`))}">the partner program page</a>.

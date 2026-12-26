@@ -3,6 +3,7 @@
  * only when the config's site is this service's own address.
  */
 
+import { agreementField } from "./agreement"
 import { cookieDays, joinNames, offeredProducts, program, programPath, thanksPath } from "./config"
 import { CODE_HELP } from "./codes"
 import { siteOrigin, type Env } from "./env"
@@ -94,7 +95,7 @@ ${commonTerms([])
   <label>Code you'd like <span class="muted">(optional. ${esc(CODE_HELP)} If it's taken, we'll pick another with you.)</span>
     <input name="code" maxlength="100" autocomplete="off" autocapitalize="characters" spellcheck="false"></label>
   <label>Where would you share us? <span class="muted">(your newsletter, podcast, site, audience size)</span>
-    <textarea name="about" rows="5" maxlength="2000"></textarea></label>
+    <textarea name="about" rows="5" maxlength="2000"></textarea></label>${agreementField()}
   <label class="hp" hidden aria-hidden="true">Leave this empty <input name="company_url" tabindex="-1" autocomplete="off"></label>
   <button>Send application</button>
 </form>

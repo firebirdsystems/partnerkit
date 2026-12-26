@@ -152,3 +152,42 @@ describe("createProgram's email option", () => {
     expect(binding.sent).toHaveLength(1)
   })
 })
+
+describe("resend, told to slow down", () => {
+  beforeEach(() => void vi.useFakeTimers())
+  afterEach(() => void vi.useRealTimers())
+
+  /** Answers 429 with each Retry-After in turn (null: without one), then accepts. */
+  const busy = (...waits: (string | null)[]) =>
+    vi.spyOn(globalThis, "fetch").mockImplementation(async () => {
+      const wait = waits.shift()
+      if (wait === undefined) return new Response('{"id":"m1"}')
+      return new Response("slow down", { status: 429, headers: wait === null ? {} : { "Retry-After": wait } })
+    })
+  const send = async () => {
+    const result = resend("re_key")
+      .send(message)
+      .catch((err: Error) => err.message)
+    await vi.runAllTimersAsync()
+    return result
+  }
+
+  it("offers the message again", async () => {
+    busy("1", null)
+    expect(await send()).toEqual({ messageId: "m1" })
+  })
+
+  it("gives up after three more tries", async () => {
+    const f = busy("0", "0", "0", "0", "0")
+    expect(await send()).toContain("Resend returned 429")
+    expect(f).toHaveBeenCalledTimes(4)
+    // One time limit for them all.
+    expect(new Set(f.mock.calls.map(([, init]) => init!.signal)).size).toBe(1)
+  })
+
+  it.each(["3600", "Wed, 21 Oct 2026 07:28:00 GMT"])("doesn't wait for a Retry-After of %s", async (wait) => {
+    const f = busy(wait)
+    expect(await send()).toContain("Resend returned 429")
+    expect(f).toHaveBeenCalledTimes(1)
+  })
+})

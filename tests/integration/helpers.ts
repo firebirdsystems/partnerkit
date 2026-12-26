@@ -42,6 +42,9 @@ export async function resetDb() {
     "payouts",
     "clicks",
     "codes",
+    "agreements",
+    "notice_recipients",
+    "notices",
     "partners",
   ]
   await env.DB.batch([
