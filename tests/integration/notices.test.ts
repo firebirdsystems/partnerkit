@@ -48,6 +48,16 @@ it("records an acceptance, then emails only the partner who hasn't accepted, onc
   ])
 })
 
+it("stores a notice's recipients once, though it had none the first time", async () => {
+  const notice = { id: "n1", subject: "S", body: "B", audience: "active" as const, admin: "a@works.example" }
+  await createNotice(workerEnv, notice)
+  await addPartner("sarah")
+  await createNotice(workerEnv, notice)
+  expect(await all("SELECT partner_id FROM notice_recipients")).toEqual([])
+  await createNotice(workerEnv, { ...notice, id: "n2" })
+  expect(await all("SELECT notice_id FROM notice_recipients")).toEqual([{ notice_id: "n2" }])
+})
+
 it("records a final payout under the minimum once nothing is held", async () => {
   const id = await addPartner("sarah", undefined, "disabled")
   await insertCommission({ id: "a", partner_id: id, state: "payable", amount_cents: 700 })

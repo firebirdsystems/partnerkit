@@ -127,6 +127,18 @@ describe("sending a notice", () => {
     expect(to().sort()).toEqual(["p1@example.com", "p2@example.com"])
   })
 
+  it("adds no one when a notice that had no one to go to is sent again", async () => {
+    configure({ ...EXAMPLE, agreement: { url: "https://works.example/terms", version: "v2" } })
+    crowd(1)
+    // Accepted between the preview and Send.
+    t.db.raw.prepare("INSERT INTO agreements VALUES (1, 'v2', 'u', 'e', 'x', 'portal')").run()
+    await send({ audience: "unaccepted" })
+    t.partner({ name: "Late", email: "late@example.com" })
+    await send({ audience: "unaccepted" })
+    expect(to()).toEqual([])
+    expect(states()).toEqual({})
+  })
+
   it("reaches only those who haven't accepted, if asked", async () => {
     configure({ ...EXAMPLE, agreement: { url: "https://works.example/terms", version: "v2" } })
     crowd(3)
@@ -265,6 +277,20 @@ describe("sending a notice", () => {
     t.db.raw.prepare("INSERT INTO agreements VALUES (?, 'v2', 'u', 'e', 'x', 'portal')").run(NOTICE_RUN + 2)
     await resumeNotices(t.env)
     expect(states()).toEqual({ sent: NOTICE_RUN + 1, skipped: 2 })
+  })
+
+  it("skips partners who become ineligible while earlier emails of the same run go out", async () => {
+    configure({ ...EXAMPLE, agreement: { url: "https://works.example/terms", version: "v2" } })
+    crowd(NOTICE_GROUP + 4)
+    beforeEmail((address) => {
+      if (address !== "p2@example.com") return
+      t.db.raw.prepare("UPDATE partners SET status = 'disabled' WHERE id = ?").run(NOTICE_GROUP + 1)
+      t.db.raw.prepare("INSERT INTO agreements VALUES (?, 'v2', 'u', 'e', 'x', 'portal')").run(NOTICE_GROUP + 3)
+    })
+    await send({ audience: "unaccepted" })
+    expect(states()).toEqual({ sent: NOTICE_GROUP + 2, skipped: 2 })
+    expect(to()).not.toContain(`p${NOTICE_GROUP + 1}@example.com`)
+    expect(to()).not.toContain(`p${NOTICE_GROUP + 3}@example.com`)
   })
 
   it("holds a notice while other terms than those it is about are deployed", async () => {

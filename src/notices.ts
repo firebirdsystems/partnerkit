@@ -91,12 +91,13 @@ export async function createNotice(
          ON CONFLICT DO NOTHING`,
       )
       .bind(id, subject, body, version, now(), admin),
-    // Once a notice has recipients they are fixed, so a repeat adds no one.
+    // Only for the notice just stored. A repeat adds no one, even to a notice that had no one to go to.
     db
       .prepare(
         `INSERT INTO notice_recipients (notice_id, partner_id)
          SELECT ?2, p.id FROM partners p
-         WHERE NOT EXISTS (SELECT 1 FROM notice_recipients WHERE notice_id = ?2) AND ${inAudience("?1")}`,
+         WHERE changes() > 0 AND NOT EXISTS (SELECT 1 FROM notice_recipients WHERE notice_id = ?2)
+           AND ${inAudience("?1")}`,
       )
       .bind(version, id),
   ])
@@ -123,19 +124,28 @@ async function tidy(db: D1Database): Promise<void> {
   ])
 }
 
-/** Takes the next few recipients, so that no other run emails them. */
+/** SQL that is true if recipient `r` of notice ?1 should still be emailed. */
+const stillDue = (r: string) => `EXISTS (SELECT 1 FROM partners p, notices n
+  WHERE p.id = ${r}.partner_id AND n.id = ?1 AND ${inAudience("n.unaccepted_version")})`
+
+/**
+ * Takes the next few recipients, so that no other run emails them. Skips those who were disabled or
+ * accepted the terms since tidy() looked, which a run's earlier emails leave time for.
+ */
 async function claim(db: D1Database, id: string, n: number) {
   const { results } = await db
     .prepare(
-      `UPDATE notice_recipients SET state = 'sending', tried_at = ?2
-       WHERE notice_id = ?1 AND partner_id IN (SELECT partner_id FROM notice_recipients
-         WHERE notice_id = ?1 AND state = 'waiting' ORDER BY partner_id LIMIT ?3)
-       RETURNING partner_id AS id, (SELECT name FROM partners WHERE id = partner_id) AS name,
+      `UPDATE notice_recipients
+       SET state = CASE WHEN ${stillDue("notice_recipients")} THEN 'sending' ELSE 'skipped' END, tried_at = ?2
+       WHERE notice_id = ?1 AND state = 'waiting' AND (NOT ${stillDue("notice_recipients")}
+         OR partner_id IN (SELECT w.partner_id FROM notice_recipients w
+           WHERE w.notice_id = ?1 AND w.state = 'waiting' AND ${stillDue("w")} ORDER BY w.partner_id LIMIT ?3))
+       RETURNING state, partner_id AS id, (SELECT name FROM partners WHERE id = partner_id) AS name,
          (SELECT email FROM partners WHERE id = partner_id) AS email`,
     )
     .bind(id, now(), n)
-    .all<{ id: number; name: string; email: string }>()
-  return results
+    .all<{ state: string; id: number; name: string; email: string }>()
+  return results.filter((r) => r.state === "sending").sort((a, b) => a.id - b.id)
 }
 
 interface Outcome {
