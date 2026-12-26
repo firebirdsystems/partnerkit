@@ -8,7 +8,7 @@ include breaking changes; each one is called out here.
 A release that changes the database adds a file to `schema/`. Deploying with
 the template's `npm run deploy` applies it before the new code goes up.
 
-## Unreleased
+## 0.7.0
 
 - **Partner terms.** `agreement: { url, version }` in the program config names
   your own terms. Applicants must accept them, the portal asks partners who
@@ -23,6 +23,7 @@ the template's `npm run deploy` applies it before the new code goes up.
 - **Final payouts.** The minimum no longer applies to the last balance of a
   partner you have disabled, once nothing of theirs is held. The Payouts page
   offers to record it, and the weekly email mentions it once.
+- `resend()` tries again when Resend says to slow down, for up to 10 seconds.
 - **Database:** adds `0009_agreements_and_notices.sql`. `npm run deploy`
   applies it. If you deploy another way, apply it first: without it the weekly
   email stops, and so do Email partners and `agreement`.
