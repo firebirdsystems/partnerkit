@@ -8,6 +8,7 @@ import { program } from "./config"
 import { sendEmail, summaryEmail } from "./email"
 import type { Env } from "./env"
 import { day, money } from "./html"
+import { longRefusal } from "./notices"
 import { paypalHeldUntil } from "./partner-fields"
 import { DAY_MS, now } from "./time"
 
@@ -131,29 +132,31 @@ export async function sendSummary(env: Env, at = now()): Promise<void> {
     const last = await setting(env, "summary_sent")
     if (last && Date.parse(at) - Date.parse(last) < 7 * DAY_MS - DAY_MS / 2) return
 
-    const [{ results: pending }, { results: payable }, { results: untold }, { results: unsent }] = await Promise.all([
-      db
-        .prepare("SELECT name, created_at FROM partners WHERE status = 'pending' ORDER BY created_at")
-        .all<{ name: string; created_at: string }>(),
-      db
-        .prepare(
-          `SELECT c.partner_id, c.currency, p.name AS partner, p.paypal_email, p.paypal_changed_at,
+    const [{ results: pending }, { results: payable }, { results: untold }, { results: unsent }, refusal] =
+      await Promise.all([
+        db
+          .prepare("SELECT name, created_at FROM partners WHERE status = 'pending' ORDER BY created_at")
+          .all<{ name: string; created_at: string }>(),
+        db
+          .prepare(
+            `SELECT c.partner_id, c.currency, p.name AS partner, p.paypal_email, p.paypal_changed_at,
              SUM(c.amount_cents) AS cents, MAX(c.updated_at) AS changed_at, ${isFinalBalance("c.partner_id", "c.currency")} AS final,
              EXISTS (SELECT 1 FROM paypal_file_rows f
                WHERE f.partner_id = c.partner_id AND f.currency = c.currency AND f.payout_id IS NULL) AS in_file
            FROM commissions c JOIN partners p ON p.id = c.partner_id WHERE c.state = 'payable'
            GROUP BY c.partner_id, c.currency`,
-        )
-        .all<Payable>(),
-      // Standing things (applications, payouts) are repeated each week; these are told once.
-      db.prepare(UNTOLD).all<Untold>(),
-      db
-        .prepare(
-          `SELECT r.notice_id, r.partner_id, n.subject FROM notice_recipients r JOIN notices n ON n.id = r.notice_id
+          )
+          .all<Payable>(),
+        // Standing things (applications, payouts) are repeated each week; these are told once.
+        db.prepare(UNTOLD).all<Untold>(),
+        db
+          .prepare(
+            `SELECT r.notice_id, r.partner_id, n.subject FROM notice_recipients r JOIN notices n ON n.id = r.notice_id
            WHERE r.state = 'failed' AND r.told = 0 ORDER BY n.created_at, n.id`,
-        )
-        .all<FailedEmail>(),
-    ])
+          )
+          .all<FailedEmail>(),
+        longRefusal(env, at),
+      ])
 
     const due = new Map<string, { partners: number; cents: number }>()
     // Told once: the owner may not mean to pay it.
@@ -214,6 +217,10 @@ export async function sendSummary(env: Env, at = now()): Promise<void> {
         ].join("\n"),
       )
     }
+    if (refusal)
+      sections.push(
+        `Since ${day(refusal.since)}, the email service has refused your emails to partners, and ${refusal.waiting} are waiting. The daily run keeps trying. The Worker's logs give the reason.`,
+      )
     if (!sections.length) return
 
     const origin = await setting(env, "origin")

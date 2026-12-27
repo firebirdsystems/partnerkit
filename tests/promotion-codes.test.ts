@@ -564,3 +564,25 @@ describe("promotion codes on a Stripe account that products share", () => {
     expect(warnings()).toEqual([])
   })
 })
+
+// Invoices since Stripe's 2025-03-31 API version don't name their payment.
+it("asks Stripe which payment paid a renewal, but not for the code again", async () => {
+  vi.mocked(fetch).mockImplementation(async (url) =>
+    String(url).includes("invoice_payments")
+      ? Response.json({
+          data: [
+            { id: "inpay", amount_paid: 2000, payment: { payment_intent: `pi_${String(url).match(/in_\d/)![0]}` } },
+          ],
+        })
+      : Response.json({ discounts: [{ promotion_code: { code: "SARAH", metadata: {} } }] }),
+  )
+  const parent = { subscription_details: { subscription: "sub_1", metadata: {} } }
+  const bare = (id: string, more: object) => invoice(id, null, { parent, payment_intent: undefined, ...more })
+  await paidInvoice("club", bare("in_1", { billing_reason: "subscription_create", discounts: ["di_1"] }))
+  vi.mocked(fetch).mockClear()
+  const renewal = await paidInvoice("club", bare("in_2", { billing_reason: "subscription_cycle", discounts: [] }))
+  expect(renewal.body.outcome).toBe("recorded")
+  const asked = vi.mocked(fetch).mock.calls.map(([url]) => String(url))
+  expect(asked).toHaveLength(1)
+  expect(asked[0]).toContain("invoice_payments")
+})

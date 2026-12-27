@@ -10,9 +10,37 @@ land on `<programPath>/thanks`.
 With no site of your own, set `site` to this service's address, as the
 example config does, and the service serves a built-in page at
 `programPath`. In that case, don't choose a path the service already uses
-(anything under `/admin`, `/portal`, `/feed/v1` or `/.well-known`). Those
+(`/apply`, or anything under `/admin`, `/portal`, `/webhooks`, `/feed/v1`,
+`/connect/v1` or `/.well-known`). Those
 routes take precedence, so the page is never shown, and the service logs a
 warning when the page is requested. On a site elsewhere, any path is fine.
+
+### The form on your own site
+
+Put it on the page at `programPath`, on the site named by `site`. A form posted
+from any other address is refused. These are all the fields:
+
+```html
+<form id="apply" method="post" action="https://partners.example.com/apply">
+  <label>Name <input name="name" required maxlength="200" autocomplete="name" /></label>
+  <label>Email <input name="email" type="email" required maxlength="254" autocomplete="email" /></label>
+  <label>PayPal email (optional) <input name="paypal_email" type="email" maxlength="254" /></label>
+  <label>Code you'd like (optional) <input name="code" maxlength="100" /></label>
+  <label>Where would you share us? <textarea name="about" maxlength="2000"></textarea></label>
+  <!-- Only bots fill this in. Keep it hidden. -->
+  <label hidden aria-hidden="true"
+    >Leave this empty <input name="company_url" tabindex="-1" autocomplete="off"
+  /></label>
+  <button>Send application</button>
+</form>
+```
+
+Keep `id="apply"`: a refused application links back to it. If you set
+`agreement`, the form needs [its checkbox](agreement.md#if-the-application-form-is-on-your-own-site).
+To keep bots off either form, see [Turnstile](turnstile.md).
+
+If your product sites greet visitors with the partner's name, as the lookup
+lets them, say beside the Name field that it is shown.
 
 ## Colors and logo
 

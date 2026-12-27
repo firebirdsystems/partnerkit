@@ -145,6 +145,50 @@ describe("the program page", () => {
   })
 })
 
+describe("Turnstile on the program page", () => {
+  const HOST = "https://challenges.cloudflare.com"
+
+  it("is absent, and its host isn't allowed, without a site key", async () => {
+    const res = await h.call("/program")
+    expect(res.headers.get("Content-Security-Policy")).not.toContain("script-src")
+    const html = await res.text()
+    expect(html).not.toContain("cf-turnstile")
+    expect(html).not.toContain("<script")
+  })
+
+  it("puts the widget in the form, and allows its host only", async () => {
+    h.env.TURNSTILE_SITEKEY = '0x4"key'
+    const res = await h.call("/program")
+    expect(res.headers.get("Content-Security-Policy")).toBe(
+      `default-src 'none'; style-src 'unsafe-inline'; script-src ${HOST}; frame-src ${HOST}; form-action 'self'; frame-ancestors 'none'; base-uri 'none'`,
+    )
+    const form = (await res.text()).split('<form class="stack"')[1]!.split("</form>")[0]!
+    expect(form).toContain(
+      '<div class="cf-turnstile" data-sitekey="0x4&#34;key" data-action="partner-application" data-theme="dark"></div>',
+    )
+    expect(form).toContain(`<script src="${HOST}/turnstile/v0/api.js" async defer></script>`)
+    expect(form).toContain("<noscript>")
+  })
+
+  it("matches a light look", async () => {
+    configure({ ...ACME, look: { scheme: "light" } })
+    h.env.TURNSTILE_SITEKEY = "0x4"
+    expect(await pageHtml()).toContain('data-theme="light"')
+  })
+
+  it("logs a secret without a site key, which would refuse everyone", async () => {
+    const error = vi.spyOn(console, "error").mockImplementation(() => {})
+    h.env.TURNSTILE_SECRET = "secret"
+    expect(await pageHtml()).not.toContain("cf-turnstile")
+    expect(error).toHaveBeenCalledWith(expect.stringContaining("without TURNSTILE_SITEKEY"))
+  })
+
+  it("isn't on the thank-you page", async () => {
+    h.env.TURNSTILE_SITEKEY = "0x4"
+    expect((await h.call("/program/thanks")).headers.get("Content-Security-Policy")).not.toContain("script-src")
+  })
+})
+
 describe("the thank-you page", () => {
   it("thanks the applicant and links back to the program", async () => {
     const thanks = await h.call("/program/thanks")

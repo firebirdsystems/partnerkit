@@ -11,6 +11,7 @@ import {
   NOTICE_SUBJECT_MAX,
   audienceSize,
   createNotice,
+  failCutOff,
   isHeld,
   noticeEmail,
   retryFailed,
@@ -103,11 +104,18 @@ ${table(
 }
 
 /** Sends to the next recipients before answering, and carries on if the admin closes the page meanwhile. */
-async function sendNext(env: Env, ctx: ExecutionContext, id: string): Promise<void> {
+async function sendNext(env: Env, ctx: ExecutionContext, id: string, done: string): Promise<Response> {
   const run = sendNotice(env, id)
   // A failure is thrown to the request below.
   ctx.waitUntil(run.catch(() => {}))
-  await run
+  const here = `/admin/email/${id}`
+  return (await run)
+    ? back(here, "msg", done)
+    : back(
+        here,
+        "err",
+        "No more can be sent for now, so the rest are waiting. The daily run tries again. The Worker's logs give the email service's reason.",
+      )
 }
 
 /** What is wrong with a draft, or null. */
@@ -145,8 +153,7 @@ export async function noticeAction(env: Env, ctx: ExecutionContext, admin: strin
         "The terms changed after the preview, so nothing was sent. Check who this goes to, and preview it again.",
       )
     await createNotice(env, { id, ...draft, admin })
-    await sendNext(env, ctx, id)
-    return back(`/admin/email/${id}`, "msg", "Sending. This page shows who has been emailed.")
+    return sendNext(env, ctx, id, "Sending. This page shows who has been emailed.")
   }
 
   const n = await audienceSize(env, draft.audience)
@@ -182,6 +189,8 @@ const heldText = (version: string) =>
 
 export async function noticePage(env: Env, flash: string, id: string): Promise<Response> {
   const db = env.DB!
+  // First, or a run cut off in its last group would leave the page with no button.
+  await failCutOff(db).run()
   const [n, { results: counts }, { results: failed }] = await Promise.all([
     db
       .prepare("SELECT subject, body, unaccepted_version, created_at, created_by FROM notices WHERE id = ?")
@@ -250,6 +259,5 @@ export async function continueNotice(env: Env, ctx: ExecutionContext, id: string
   if (notice && isHeld(notice.version)) return back(here, "err", heldText(notice.version!))
   if (step === "retry" && !(await retryFailed(env, id)))
     return back(here, "err", "Some of these are being sent right now. Try again in 15 minutes.")
-  await sendNext(env, ctx, id)
-  return back(here, "msg", "Done. The counts below are up to date.")
+  return sendNext(env, ctx, id, "Done. The counts below are up to date.")
 }

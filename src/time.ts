@@ -11,5 +11,10 @@ export function dateRange(q: URLSearchParams): { from?: string; to?: string } {
   }
   const from = date("from")
   const to = date("to")
-  return { from: from?.toISOString(), to: to ? new Date(to.getTime() + DAY_MS).toISOString() : undefined }
+  const after = to && new Date(to.getTime() + DAY_MS)
+  // Past the year 9999 the text starts with "+", which sorts before every date. Nothing is that late anyway.
+  return {
+    from: from?.toISOString(),
+    to: after && after.getUTCFullYear() <= 9999 ? after.toISOString() : undefined,
+  }
 }

@@ -561,3 +561,23 @@ describe("a product's samples and the materials", () => {
     expect(() => materials(value)).toThrow(`program.config: ${message}`)
   })
 })
+
+describe("a name that isn't a setting", () => {
+  const { cadence, harbor } = EXAMPLE.products
+  it.each([
+    ["at the top", { ...EXAMPLE, minimumPayouts: 50 }, "minimumPayouts is not a setting"],
+    [
+      "in a product",
+      { ...EXAMPLE, products: { cadence: { ...cadence, stripeAcount: "main" }, harbor } },
+      "products.cadence.stripeAcount is not a setting",
+    ],
+    [
+      "in a product's terms",
+      { ...EXAMPLE, products: { cadence, harbor: { ...harbor, terms: { ...harbor!.terms, holdDay: 1 } } } },
+      "products.harbor.terms.holdDay is not a setting",
+    ],
+    ["named like an object's own method", { ...EXAMPLE, toString: 1 }, "toString is not a setting"],
+  ])("is refused %s", (_, config, message) => {
+    expect(() => checkProgram(config as unknown as ProgramConfig)).toThrow(message)
+  })
+})

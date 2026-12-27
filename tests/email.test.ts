@@ -6,6 +6,7 @@ import {
   connectEmail,
   loginLinkEmail,
   sendEmail,
+  trySend,
   welcomeEmail,
   type Message,
 } from "../src/email"
@@ -305,5 +306,41 @@ describe("what an email tells someone who didn't expect it", () => {
     expect(text(accountChangedEmail("a@example.com", "Sam", ["PayPal email: removed"]))).toContain(
       "If you didn't make this change, reply to this email right away, before the next payout.",
     )
+  })
+})
+
+describe("a refused email", () => {
+  const refusal = async (code: string) => {
+    vi.spyOn(console, "error").mockImplementation(() => {})
+    const send = async () => {
+      throw Object.assign(new Error("no"), { code })
+    }
+    const env = { EMAIL: { send }, EMAIL_FROM: "partners@works.example" }
+    return trySend(env, { to: "a@example.com", subject: "Hi", paragraphs: [] })
+  }
+
+  it.each([
+    "E_ACCOUNT_SUSPENDED",
+    "E_DAILY_LIMIT_EXCEEDED",
+    "E_EMAIL_SENDING_NOT_READY",
+    "E_RATE_LIMIT_EXCEEDED",
+    "E_SENDER_DOMAIN_NOT_AVAILABLE",
+    "E_SENDER_DOMAIN_NOT_CONFIGURED",
+    "E_SENDER_NOT_VERIFIED",
+    "not_offered",
+  ])("was never offered if the account can't send (%s)", async (code) => {
+    expect(await refusal(code)).toBe("not_offered")
+  })
+
+  // Waiting for these would hold up everyone behind that one address.
+  // On Cloudflare's Free plan, addresses verified on the account still get theirs.
+  it.each([
+    "E_RECIPIENT_PLAN_RESTRICTED",
+    "E_RECIPIENT_SUPPRESSED",
+    "E_RECIPIENT_NOT_ALLOWED",
+    "E_DELIVERY_FAILED",
+    "",
+  ])("failed if it may be about the recipient (%s)", async (code) => {
+    expect(await refusal(code)).toBe("failed")
   })
 })

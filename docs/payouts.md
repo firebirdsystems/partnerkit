@@ -14,8 +14,9 @@ Two things keep you from having to look:
   partner or a product and earned nobody a commission. That is a code no
   partner has (a typo in a link you made by hand, or a code you gave out
   before adding the partner), a code that an application you haven't
-  approved yet asked for, or, on a Stripe account two products share, a sale
-  with a partner's code that doesn't say which product it is for. Fix the
+  approved yet asked for, a sale in a currency that the product's `amounts` leave
+  out, or, on a Stripe account two products share, a sale with a partner's code
+  that doesn't say which product it is for. Fix the
   cause, then resend the sale's event from Stripe (Developers → Events → the
   event → Resend): the sale is recorded and leaves the list. Each time a sale
   is sent again it is looked at afresh, so it also leaves the list if it is

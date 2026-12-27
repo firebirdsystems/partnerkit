@@ -27,6 +27,11 @@ It gets one message (`to`, `from`, `subject`, `text`, `html` and `replyTo`),
 and must throw if the service doesn't accept it: the portal takes back a
 sign-in link or feed token whose email failed.
 
+If it refuses because nothing can be sent for now, such as a used-up quota or a
+revoked key, give the error a `code` of `"not_offered"`. An email to all your
+partners then stops and carries on the next day, instead of trying everyone and
+listing them as failed: `throw Object.assign(new Error("over quota"), { code: "not_offered" })`.
+
 ```ts
 import { createProgram, type Env, type SendEmail } from "partnerkit"
 

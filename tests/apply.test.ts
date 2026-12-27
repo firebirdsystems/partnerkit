@@ -210,6 +210,14 @@ describe("applying", () => {
     expect(a!.notes).toBe(`Application: ${"x".repeat(2000)}`)
   })
 
+  it("keeps the end of the longest about when it has line breaks, which browsers send as two characters", async () => {
+    const typed = "line\n".repeat(399) + "last!"
+    expect(typed).toHaveLength(2000)
+    await apply({ ...FORM, about: typed.replace(/\n/g, "\r\n") })
+    const [a] = partners() as { notes: string | null }[]
+    expect(a!.notes).toBe(`Application: ${typed}`)
+  })
+
   it("accepts the longest about in a script that takes 9 bytes a character to send", async () => {
     await apply({ ...FORM, about: "漢".repeat(2000) })
     const [a] = partners() as { notes: string | null }[]

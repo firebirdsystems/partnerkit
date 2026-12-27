@@ -102,8 +102,8 @@ export async function unrecordedPage(env: Env): Promise<Response> {
     "Not recorded",
     `<h1>Sales not recorded</h1>
 <p class="muted">Sales in the last ${UNRECORDED_DAYS} days that named a partner or a product and earned nobody a commission: a code no partner has,
-a code an application that is still waiting asked for, or a sale that didn't say which product it was for. Fix the cause (add the code, approve the partner,
-set the product on the sale in Stripe), then resend the sale's event from Stripe: it is recorded and leaves this list.
+a code an application that is still waiting asked for, a currency the product has no amount for, or a sale that didn't say which product it was for.
+Fix the cause (add the code, approve the partner, add the amount and deploy, set the product on the sale in Stripe), then resend the sale's event from Stripe: it is recorded and leaves this list.
 A sale with no code at all is not listed.</p>
 ${table(["Seen", "Product", "Stripe id", "Code", "Why"], rows)}`,
   )

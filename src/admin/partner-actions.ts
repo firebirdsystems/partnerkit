@@ -73,7 +73,7 @@ async function sendWelcome(
       { id: p.id, email: p.email, session: null },
       origin,
       WELCOME_LINK_TTL,
-      { purpose: "welcome" },
+      "welcome",
       (link) => welcomeEmail(p.email, p.name, code, link, env.ADMIN_EMAIL),
     )
     if (!result) console.error(`[admin] no welcome link for partner ${p.id}: their email or status changed meanwhile`)

@@ -71,6 +71,40 @@ describe("resend", () => {
     )
   })
 
+  // An email to every partner stops for these. Any other refusal may be about the one address.
+  it.each([
+    [401, "not_offered"],
+    [403, "not_offered"],
+    [422, undefined],
+    [500, undefined],
+  ])("marks a %i as %s", async (status, code) => {
+    vi.spyOn(globalThis, "fetch").mockResolvedValue(new Response("no", { status }))
+    const error = await resend("re_key")
+      .send(message)
+      .catch((err: unknown) => err)
+    expect(error).toBeInstanceOf(Error)
+    expect((error as { code?: string }).code).toBe(code)
+  })
+
+  it("fails only the one address while Resend sends to the account's own", async () => {
+    answer("You can only send testing emails to your own email address (me@example.com).", 403)
+    const error = await resend("re_key")
+      .send(message)
+      .catch((err: unknown) => err)
+    expect((error as { code?: string }).code).toBeUndefined()
+  })
+
+  it("says that nothing can be sent when Resend can't read the key, which it answers with a 400", async () => {
+    vi.spyOn(globalThis, "fetch").mockResolvedValue(
+      Response.json({ name: "validation_error", message: "API key is invalid" }, { status: 400 }),
+    )
+    await expect(resend("re key").send(message)).rejects.toMatchObject({ code: "not_offered" })
+  })
+
+  it("says that nothing can be sent when there is no key", async () => {
+    await expect(resend(undefined).send(message)).rejects.toMatchObject({ code: "not_offered" })
+  })
+
   it("throws without asking Resend when there is no key", async () => {
     const f = answer("{}")
     await expect(resend(undefined).send(message)).rejects.toThrow("the Resend API key is not set")
@@ -171,6 +205,13 @@ describe("resend, told to slow down", () => {
     await vi.runAllTimersAsync()
     return result
   }
+
+  it("says that nothing can be sent for now once it gives up", async () => {
+    busy("40000")
+    const refused = expect(resend("re_key").send(message)).rejects.toMatchObject({ code: "not_offered" })
+    await vi.runAllTimersAsync()
+    await refused
+  })
 
   it("offers the message again", async () => {
     busy("1", null)

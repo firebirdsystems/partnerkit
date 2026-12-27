@@ -775,8 +775,9 @@ const TARGETS = `
     FROM commissions m JOIN ch ON m.charge_id = ch.id OR (ch.payment_intent IS NOT NULL AND m.payment_intent = ch.payment_intent)
     WHERE +m.parent_id IS NULL AND coalesce(m.reversed_reason, '') NOT IN (${OWN_REASONS_SQL})
   ),
+  -- Multiplied before it is divided, so that an exact half isn't stored as slightly less and rounded down.
   e AS (
-    SELECT s.*, CAST(round(CASE WHEN total > 0 THEN earned_cents * (max(0, total - back) * 1.0 / total) ELSE earned_cents END)
+    SELECT s.*, CAST(round(CASE WHEN total > 0 THEN earned_cents * max(0, total - back) * 1.0 / total ELSE earned_cents END)
       AS INTEGER) AS earns
     FROM s
   ),

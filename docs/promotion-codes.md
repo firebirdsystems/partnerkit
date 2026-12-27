@@ -41,8 +41,9 @@ partner.
   the customer was yours already.
 - **A subscription stays with that partner** for its later payments, also
   when the discount applied only to the first, and when that first invoice
-  was for nothing (a free month). Those payments are recorded from the
-  ledger, with no call to Stripe. A new subscription by the same customer
+  was for nothing (a free month). The code isn't looked up again for those
+  payments, but keep the key: finding which payment paid an invoice still
+  needs it. A new subscription by the same customer
   starts afresh.
 - **The key.** `STRIPE_KEY_<ID>` needs Promotion Codes read. A subscription
   product also needs Invoices read, which it has already if you followed

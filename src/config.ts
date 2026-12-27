@@ -210,12 +210,63 @@ function httpsUrl(value: unknown): boolean {
   }
 }
 
+type Fail = (what: string) => never
+/** Each setting of T. A Record, so that leaving one out is a type error. */
+type Settings<T> = Record<keyof T, true>
+
+const PROGRAM: Settings<ProgramConfig> = {
+  company: true,
+  site: true,
+  programPath: true,
+  cookieDays: true,
+  minimumPayout: true,
+  showTotals: true,
+  weeklySummary: true,
+  agreement: true,
+  materials: true,
+  look: true,
+  connect: true,
+  products: true,
+}
+const PRODUCT: Settings<ProductConfig> = {
+  name: true,
+  url: true,
+  blurb: true,
+  sale: true,
+  terms: true,
+  stripeAccount: true,
+  codeIn: true,
+  promotionCodes: true,
+  countClicks: true,
+  item: true,
+  termsNote: true,
+  samples: true,
+  unlisted: true,
+}
+const TERMS: Settings<TermsConfig> = { rateBps: true, amounts: true, months: true, payments: true, holdDays: true }
+const AGREEMENT: Settings<AgreementConfig> = { url: true, version: true }
+const MATERIALS: Settings<MaterialsConfig> = { note: true, files: true }
+const LOOK: Settings<LookConfig> = {
+  scheme: true,
+  colors: true,
+  logo: true,
+  emailLogo: true,
+  payoutSignOff: true,
+  css: true,
+}
+
+/** Refuses a name that isn't a setting. Ignored, a misspelled stripeAccount could credit sales to the wrong product. */
+function onlySettings(value: object, known: Record<string, true>, prefix: string, fail: Fail) {
+  for (const key of Object.keys(value)) if (!Object.hasOwn(known, key)) fail(`${prefix}${key} is not a setting`)
+}
+
 /** Returns the config, or throws an Error that names the field that is wrong. */
 export function checkProgram(config: ProgramConfig): ProgramConfig {
-  const fail = (what: string): never => {
+  const fail: Fail = (what) => {
     throw new Error(`program.config: ${what}`)
   }
 
+  onlySettings(config, PROGRAM, "", fail)
   // Used in email subjects and the From name, so it must be one line.
   if (typeof config.company !== "string" || !config.company.trim() || CONTROL.test(config.company))
     fail("company is required and must be one line")
@@ -254,6 +305,7 @@ export function checkProgram(config: ProgramConfig): ProgramConfig {
         `product id "${id}" must start with a lower case letter and contain only lower case letters, digits or _ (at most 32 characters)`,
       )
     if (!p || typeof p !== "object") fail(`${at} must be an object`)
+    onlySettings(p, PRODUCT, `${at}.`, fail)
     if (typeof p.name !== "string" || !p.name.trim()) fail(`${at}.name is required`)
     if (!httpsUrl(p.url)) fail(`${at}.url must be an https URL`)
     if (typeof p.blurb !== "string") fail(`${at}.blurb is required`)
@@ -294,9 +346,10 @@ const MAX_FILES = 20
 
 const wholeFrom = (value: unknown, min: number) => Number.isSafeInteger(value) && (value as number) >= min
 
-function checkTerms(p: ProductConfig, at: string, fail: (what: string) => never) {
+function checkTerms(p: ProductConfig, at: string, fail: Fail) {
   const t = p.terms as { [K in "rateBps" | "amounts" | "months" | "payments" | "holdDays"]?: unknown } | undefined
   if (typeof t !== "object" || t === null) return fail(`${at} is required`)
+  onlySettings(t, TERMS, `${at}.`, fail)
   if ((t.rateBps === undefined) === (t.amounts === undefined)) fail(`${at} must have rateBps or amounts, and not both`)
   if (t.rateBps !== undefined && (!wholeFrom(t.rateBps, 0) || (t.rateBps as number) > 10000))
     fail(`${at}.rateBps must be a whole number from 0 to 10000`)
@@ -322,21 +375,19 @@ function checkTerms(p: ProductConfig, at: string, fail: (what: string) => never)
   if (!wholeFrom(t.holdDays, 0)) fail(`${at}.holdDays must be a whole number of days, 0 or more`)
 }
 
-function checkAgreement(agreement: AgreementConfig, fail: (what: string) => never) {
+function checkAgreement(agreement: AgreementConfig, fail: Fail) {
   if (typeof agreement !== "object" || agreement === null || Array.isArray(agreement))
     fail("agreement must be an object with a url and a version")
-  for (const key of Object.keys(agreement))
-    if (key !== "url" && key !== "version") fail(`agreement.${key} is not a setting`)
+  onlySettings(agreement, AGREEMENT, "agreement.", fail)
   if (!httpsUrl(agreement.url)) fail("agreement.url must be an https URL")
   if (typeof agreement.version !== "string" || !/^[A-Za-z0-9._-]{1,40}$/.test(agreement.version))
     fail('agreement.version must be up to 40 letters, digits, - . or _, like "2027-01-15"')
 }
 
-function checkMaterials(materials: MaterialsConfig, fail: (what: string) => never) {
+function checkMaterials(materials: MaterialsConfig, fail: Fail) {
   if (typeof materials !== "object" || materials === null || Array.isArray(materials))
     fail("materials must be an object")
-  for (const key of Object.keys(materials))
-    if (key !== "note" && key !== "files") fail(`materials.${key} is not a setting`)
+  onlySettings(materials, MATERIALS, "materials.", fail)
   if (materials.note !== undefined && (typeof materials.note !== "string" || !materials.note.trim()))
     fail("materials.note must be a sentence or two, or omitted")
   if (materials.files === undefined) return
@@ -351,13 +402,10 @@ function checkMaterials(materials: MaterialsConfig, fail: (what: string) => neve
   })
 }
 
-function checkLook(look: LookConfig, fail: (what: string) => never) {
+function checkLook(look: LookConfig, fail: Fail) {
   const isObject = (v: unknown) => typeof v === "object" && v !== null && !Array.isArray(v)
   if (!isObject(look)) fail("look must be an object")
-  // A misspelled name would otherwise be ignored, and the page would just not change.
-  for (const key of Object.keys(look))
-    if (!["scheme", "colors", "logo", "emailLogo", "payoutSignOff", "css"].includes(key))
-      fail(`look.${key} is not a setting`)
+  onlySettings(look, LOOK, "look.", fail)
   if (look.scheme !== undefined && look.scheme !== "dark" && look.scheme !== "light")
     fail('look.scheme must be "dark" or "light"')
   if (look.colors !== undefined) {

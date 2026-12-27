@@ -351,7 +351,7 @@ describe("Cadence invoices", () => {
     })
 
     it("records a payment with neither intent nor charge", async () => {
-      reply({ data: [{ payment: { type: "out_of_band" } }] })
+      reply({ data: [{ payment: { type: "payment_record", payment_record: "pr_1" } }] })
       expect(await paid(cbInvoice("in_1", { payment_intent: null }))).toBe("recorded")
       expect(commission("in_1")).toMatchObject({ payment_intent: null, charge_id: null })
     })

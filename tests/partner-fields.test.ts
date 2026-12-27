@@ -125,3 +125,10 @@ describe("paypalHeldUntil", () => {
     expect(paypalHeldUntil(changed)).toBeNull()
   })
 })
+
+it("refuses a very long email without running the slow pattern on it", () => {
+  const started = performance.now()
+  for (let i = 0; i < 20; i++) expect(validEmail(`a@${".".repeat(32_000)}@`)).toBe(false)
+  // The pattern alone takes half a second for each.
+  expect(performance.now() - started).toBeLessThan(500)
+})

@@ -31,6 +31,7 @@ import {
   referralLink,
   referralsFor,
   revokeAccess,
+  requestEmailChange,
   sendLoginLink,
   termsFor,
   type ProductSummary,
@@ -140,6 +141,7 @@ const FORMS: Route<FormRequest>[] = [
   ["/portal/campaigns/archive", ({ env, partner, field }) => setArchived(env, partner, field("code"), true)],
   ["/portal/campaigns/restore", ({ env, partner, field }) => setArchived(env, partner, field("code"), false)],
   ["/portal/account", ({ env, ctx, origin, partner, field }) => saveAccount(env, ctx, origin, partner, field)],
+  ["/portal/account/cancel-email", ({ env, partner }) => cancelEmailChange(env, partner)],
   ["/portal/feed-token", ({ env, origin, partner, field }) => newFeedToken(env, origin, partner, field("label"))],
   ["/portal/feed-token/revoke", ({ env, partner, field }) => revokeFeedToken(env, partner, field("ref"))],
   [
@@ -154,7 +156,7 @@ const FORMS: Route<FormRequest>[] = [
 export async function handlePortal(req: Request, env: Env, ctx: ExecutionContext): Promise<Response> {
   if (!env.DB) return json({ error: "Not configured." }, 503)
   const url = new URL(req.url)
-  const path = url.pathname.replace(/\/+$/, "") || "/"
+  const path = url.pathname.replace(/(?<!\/)\/+$/, "") || "/"
 
   if (req.method === "GET" && path === "/portal/app.js") return script()
 
@@ -228,7 +230,7 @@ async function requestLink(req: Request, env: Env, ctx: ExecutionContext, url: U
       { ...p, session: null },
       url.origin,
       LOGIN_LINK_TTL,
-      { purpose: "sign_in" },
+      "sign_in",
       (link) => loginLinkEmail(p.email, p.name, link),
       { unlessUnusedWithinMs: SIGN_IN_EMAIL_GAP },
     )
@@ -693,7 +695,7 @@ async function accountPage(
   <label>PayPal email <span class="muted">(where payouts go)</span> <input name="paypal_email" type="email" value="${esc(partner.paypal_email ?? "")}"></label>
   <button>Save</button>
 </form>
-${await agreementSection(env, partner.id)}<h2>Feed</h2>
+${await pendingEmailChange(env, partner.id)}${await agreementSection(env, partner.id)}<h2>Feed</h2>
 <p class="muted">For a script or a dashboard that tracks several programs: <code>GET /feed/v1/summary</code>,
 <code>GET /feed/v1/campaigns</code> and <code>GET /feed/v1/commissions</code> on this site, with <code>Authorization: Bearer &lt;token&gt;</code>.
 The fields are listed on <a href="${esc(siteUrl(env, `${programPath()}#feed`))}">the partner program page</a>.
@@ -708,6 +710,37 @@ ${await connectSection(env, origin, partner)}`,
   )
 }
 
+/**
+ * Lets a partner who mistyped a new sign-in email withdraw it: until then, whoever gets that email
+ * could take over the account. It goes by the request and doesn't name the address, because no link
+ * is sent to one another partner uses, and the page mustn't give that away.
+ */
+async function pendingEmailChange(env: Env, partnerId: number): Promise<string> {
+  const pending = await env
+    .DB!.prepare(
+      `SELECT 1 AS pending FROM email_change_requests q WHERE q.partner_id = ?1 AND q.requested_at > ?2
+         AND NOT EXISTS (SELECT 1 FROM login_links l WHERE l.partner_id = ?1 AND l.purpose = 'email_change'
+           AND l.used_at >= q.requested_at) LIMIT 1`,
+    )
+    .bind(partnerId, new Date(Date.now() - EMAIL_CHANGE_TTL).toISOString())
+    .first()
+  return pending
+    ? `<form class="stack" method="post" action="/portal/account/cancel-email">
+  <p>You asked to change your sign-in email in the last 24 hours. Until you cancel it, the link sent to the new address can make the change. If you mistyped the address or changed your mind, cancel it. If you already have, that link no longer works.</p>
+  <button class="secondary">Cancel the change</button>
+</form>
+`
+    : ""
+}
+
+async function cancelEmailChange(env: Env, partner: SessionPartner): Promise<Response> {
+  await env
+    .DB!.prepare("DELETE FROM login_links WHERE partner_id = ? AND purpose = 'email_change' AND used_at IS NULL")
+    .bind(partner.id)
+    .run()
+  return back("/portal/account", "msg", "Cancelled. No link sent to a new address works any more.")
+}
+
 /** Name and PayPal email change at once. A new sign-in email takes effect when the link sent to it is used. */
 async function saveAccount(
   env: Env,
@@ -719,6 +752,13 @@ async function saveAccount(
   const fields = partnerFields(field)
   if (!fields) return back("/portal/account", "err", PARTNER_FIELDS_HELP)
   const { name, email, paypal } = fields
+  // Each change sends two emails. Refused whole, so that no change goes unannounced.
+  if (paypal !== partner.paypal_email && !(await underRateLimit(env.LOGIN_LIMITER, `paypal:${partner.id}`)))
+    return back(
+      "/portal/account",
+      "err",
+      "Not saved: that's too many PayPal email changes. Wait a minute and try again.",
+    )
   // A new PayPal email is held for a week, and the partner and admin are told, so a stolen session
   // can't redirect a payout unnoticed. The address from before the hold is kept for the admin to
   // restore. Compare with the row as it is when written, because the admin may have just restored
@@ -771,30 +811,20 @@ async function saveAccount(
     )
   // Check the burst limit first, so a request it refuses doesn't use up the daily cap.
   if (!(await underRateLimit(env.LOGIN_LIMITER, `partner:${partner.id}`))) return tooMany()
-  const db = env.DB!
-  const at = new Date()
-  const [{ meta: counted }, taken] = await Promise.all([
-    db
-      .prepare(
-        `INSERT INTO email_change_requests (partner_id, requested_at) SELECT ?1, ?2
-       WHERE (SELECT COUNT(*) FROM email_change_requests WHERE partner_id = ?1 AND requested_at > ?3) < ?4`,
-      )
-      .bind(partner.id, at.toISOString(), new Date(at.getTime() - DAY_MS).toISOString(), EMAIL_CHANGES_PER_DAY)
-      .run(),
-    db.prepare("SELECT 1 AS taken FROM partners WHERE email = ?").bind(email).first(),
-  ])
-  if (counted.changes === 0) return tooMany()
-  const sentMsg = `Saved. To make ${email} your sign-in email, open the link we just sent there (within 24 hours).`
-  // Same answer but no email, so the form doesn't reveal who is a partner.
-  if (taken) return back("/portal/account", "msg", sentMsg)
-  runAfterResponse(
-    ctx,
-    "[portal] email change link",
-    // No link is made if the session has ended since this request was let in.
-    sendLoginLink(env, partner, origin, EMAIL_CHANGE_TTL, { purpose: "email_change", newEmail: email }, (link) =>
-      confirmEmailEmail(email, name, link),
-    ),
+  // Stored before the answer, so that a cancellation can't miss the link; only its email waits.
+  const change = await requestEmailChange(
+    env,
+    partner,
+    origin,
+    email,
+    { ttlMs: EMAIL_CHANGE_TTL, perDay: EMAIL_CHANGES_PER_DAY },
+    (link) => confirmEmailEmail(email, name, link),
   )
+  if (!change) return tooMany()
+  const sentMsg = `Saved. To make ${email} your sign-in email, open the link we just sent there (within 24 hours).`
+  // The same answer when another partner uses the address, and no email is sent, so the form doesn't
+  // reveal who is a partner.
+  runAfterResponse(ctx, "[portal] email change link", change.send)
   return back("/portal/account", "msg", sentMsg)
 }
 

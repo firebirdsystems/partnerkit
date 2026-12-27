@@ -1,5 +1,5 @@
 /** Emails from the owner to every partner. */
-import { afterEach, describe, expect, it, vi } from "vitest"
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
 import { configure, program } from "../src/config"
 import { noticeAction } from "../src/admin/notices"
 import { NOTICE_GROUP, NOTICE_RUN, noticeEmail, resumeNotices, sendNotice, stopNotice } from "../src/notices"
@@ -389,6 +389,150 @@ describe("sending a notice", () => {
     expect(limit).toHaveBeenCalledTimes(4)
   })
 
+  it.each(["not_offered", "E_DAILY_LIMIT_EXCEEDED"])(
+    "waits when the email service refuses everything (%s)",
+    async (code) => {
+      vi.spyOn(console, "error").mockImplementation(() => {})
+      crowd(NOTICE_GROUP + 3)
+      const refused = vi.fn(() => {
+        throw Object.assign(new Error("over quota"), { code })
+      })
+      const recover = beforeEmail(refused)
+      expect(location(await send()).err).toContain("No more can be sent for now")
+      await resumeNotices(t.env)
+      expect(refused).toHaveBeenCalledTimes(2)
+      expect(states()).toEqual({ waiting: NOTICE_GROUP + 3 })
+      recover()
+      await resumeNotices(t.env)
+      expect(states()).toEqual({ sent: NOTICE_GROUP + 3 })
+    },
+  )
+
+  it("goes on past addresses that Cloudflare's Free plan won't send to", async () => {
+    vi.spyOn(console, "error").mockImplementation(() => {})
+    crowd(3)
+    let n = 0
+    beforeEmail(() => {
+      if (++n < 3) throw Object.assign(new Error("not verified"), { code: "E_RECIPIENT_PLAN_RESTRICTED" })
+    })
+    await send()
+    expect(states()).toEqual({ failed: 2, sent: 1 })
+  })
+
+  describe("when the email service goes on refusing", () => {
+    const START = Date.parse("2026-06-01T06:15:00.000Z")
+    const REFUSED = "the email service has refused your emails to partners"
+    /** The daily run, a little later each day, as it isn't always on the minute. */
+    const daily = async (day: number) => {
+      vi.setSystemTime(START + day * 86_402_000)
+      t.email.sent.length = 0
+      const kept: Promise<unknown>[] = []
+      await worker.scheduled({}, t.env, { waitUntil: (p) => void kept.push(p) })
+      await Promise.all(kept)
+      return t.email.sent.map((m) => m.text).join("\n")
+    }
+    /** Refuses partners only: the owner's address may still be let through. */
+    const refusePartners = () =>
+      beforeEmail((address) => {
+        if (address !== "owner@works.example") throw Object.assign(new Error("over quota"), { code: "not_offered" })
+      })
+    beforeEach(async () => {
+      vi.spyOn(console, "error").mockImplementation(() => {})
+      vi.useFakeTimers({ toFake: ["Date"], now: START })
+      t.env.ADMIN_EMAIL = "owner@works.example"
+      crowd(NOTICE_RUN * 2 + 2)
+      await send()
+    })
+
+    it("tells the owner after two days, with the date and how many wait", async () => {
+      refusePartners()
+      expect(await daily(1)).toBe("")
+      expect(await daily(2)).toBe("")
+      expect(await daily(4)).toContain(`Since 2026-06-02, ${REFUSED}, and ${NOTICE_RUN + 2} are waiting.`)
+    })
+
+    it("forgets a refusal when the notice is stopped, so a later one isn't dated from it", async () => {
+      refusePartners()
+      await daily(1)
+      await stopNotice(t.env, ID)
+      vi.setSystemTime(START + 60 * 86_400_000)
+      await send({ id: "b".repeat(20) })
+      expect(await daily(61)).not.toContain(REFUSED)
+    })
+
+    it("says nothing of one refused day", async () => {
+      const recover = refusePartners()
+      await daily(1)
+      recover()
+      expect(await daily(2)).not.toContain(REFUSED)
+      expect(states()).toEqual({ sent: NOTICE_RUN * 2, waiting: 2 })
+      expect(await daily(9)).not.toContain(REFUSED)
+    })
+
+    it("says nothing of a notice that only waited for its terms to be deployed again", async () => {
+      const terms = (version: string) =>
+        configure({ ...EXAMPLE, agreement: { url: "https://works.example/terms", version } })
+      terms("v2")
+      await send({ id: "b".repeat(20), audience: "unaccepted" })
+      terms("v1")
+      for (const day of [1, 2, 3, 4]) await daily(day)
+      terms("v2")
+      expect(await daily(5)).not.toContain(REFUSED)
+    })
+
+    it("counts from the latest refusal when some get through each day", async () => {
+      for (const day of [1, 2, 3]) {
+        let n = 0
+        const restore = beforeEmail((address) => {
+          if (address !== "owner@works.example" && n++ === 2) throw new Error("Too many subrequests.")
+        })
+        expect(await daily(day)).not.toContain(REFUSED)
+        restore()
+      }
+    })
+  })
+
+  it("offers to retry a run that was cut off in its last group, on the notice's page", async () => {
+    crowd(1)
+    await send()
+    t.db.raw.prepare("UPDATE notice_recipients SET state = 'sending', tried_at = '2020-01-01T00:00:00.000Z'").run()
+    const { html } = await t.get(`/admin/email/${ID}`)
+    expect(html).toContain("Try these again")
+    expect(html).toContain("p1@example.com")
+  })
+
+  it("tells the owner again about one that fails again after a retry", async () => {
+    vi.spyOn(console, "error").mockImplementation(() => {})
+    crowd(1)
+    t.env.ADMIN_EMAIL = "owner@works.example"
+    refuse("p1@example.com")
+    await send()
+    await sendSummary(t.env)
+    expect(to()).toEqual(["owner@works.example"])
+    await t.post(`/admin/email/${ID}`, { step: "retry" })
+    await sendSummary(t.env, new Date(Date.now() + 8 * 86_400_000).toISOString())
+    expect(to()).toEqual(["owner@works.example", "owner@works.example"])
+  })
+
+  it("doesn't mark told one that was retried while the summary went out", async () => {
+    vi.spyOn(console, "error").mockImplementation(() => {})
+    crowd(1)
+    t.env.ADMIN_EMAIL = "owner@works.example"
+    const accept = refuse("p1@example.com")
+    await send()
+    accept()
+    beforeEmail(() => void t.db.raw.prepare("UPDATE notice_recipients SET state = 'waiting', told = 0").run())
+    await sendSummary(t.env)
+    expect(t.db.raw.prepare("SELECT state, told FROM notice_recipients").get()).toEqual({ state: "waiting", told: 0 })
+  })
+
+  it("doesn't overwrite what was recorded for a group it was too slow with", async () => {
+    crowd(1)
+    beforeEmail(() => void t.db.raw.prepare("UPDATE notice_recipients SET state = 'failed'").run())
+    await send()
+    expect(states()).toEqual({ failed: 1 })
+  })
+
   it("records what it sent though the database fails at first", async () => {
     crowd(2)
     const prepare = t.db.prepare.bind(t.db)
@@ -463,7 +607,7 @@ describe("sending a notice", () => {
     expect(states()).toEqual({ sent: NOTICE_RUN, waiting: 2 })
   })
 
-  it("stays inside the Free plan's 50 queries", async () => {
+  it("takes few queries", async () => {
     crowd(NOTICE_RUN + 1)
     const prepare = vi.spyOn(t.db, "prepare")
     await send()

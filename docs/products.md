@@ -30,7 +30,7 @@ one, set it in Stripe and resend the event.
 ## Retiring a product
 
 To stop offering a product, set `unlisted: true` on it. Partners no longer
-see its link or terms, and the welcome email no longer mentions it. Nothing
+see its link or terms (those with sales of it still see their rate), and the welcome email no longer mentions it. Nothing
 else changes: a sale that names a partner's code still earns, so links
 already in circulation and subscriptions already running pay as promised,
 and refunds still count. At least one product must stay listed.

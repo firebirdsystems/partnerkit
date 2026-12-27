@@ -48,8 +48,12 @@ Add the box to your form. Its value must be the config's `version`:
 ```
 
 An application without it is refused, so the first time, publish the form
-before you deploy the setting. For a later version, change both together:
-between the two, applicants are asked to reload and try again.
+before you deploy the setting. For a later version, the form and the setting
+must name the same one, so changing them takes two deploys, and an application
+sent between them is refused. Have both ready, deploy the service, and publish
+the form as soon as it finishes. An applicant who had the form open is refused
+as well: nothing is stored, and they are asked to go back, reload the form and
+try again.
 
 ## Changing your terms
 
@@ -62,6 +66,12 @@ between the two, applicants are asked to reload and try again.
 Your terms should say how much notice partners get. A new rate applies from
 the deploy, whatever the terms say, so deploy it when the notice is over.
 
+A sale gets the rate in force when Stripe's event is recorded, which is usually
+seconds after the payment. Stripe retries a failed delivery for up to three
+days. If your terms promise the old rate, or payment until the day someone
+leaves, check in Stripe that no delivery is failing before you change a rate or
+disable a partner.
+
 ## Emailing your partners
 
 **Email partners** in the admin sends a message to every active partner, or to
@@ -72,7 +82,10 @@ and replies go to `ADMIN_EMAIL`.
 Up to 20 go out at once. The daily run sends the next 20 of the oldest notice
 still going out, or you can send them from the notice's page. Each partner is tried once. The page lists any that
 failed, with a button to try them again, and the weekly email tells you too. A
-failed one may still have arrived, if the email service was slow to answer.
+failed one may still have arrived, if the email service was slow to answer. If the
+service refuses everything, such as when a daily quota is used up, the rest wait
+for the next daily run. After two days of that, the weekly email tells you, if the
+service lets that one through. The notice's page always shows how many wait.
 
 Partners disabled before their turn are skipped, and so are those who accept
 the terms before a notice about them reaches them. A notice to partners who

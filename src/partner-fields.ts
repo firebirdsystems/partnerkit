@@ -6,7 +6,8 @@ import { DAY_MS } from "./time"
 const CONTROL_CHARS = /[\u0000-\u001f\u007f-\u009f\u2028\u2029]/
 
 export const validEmail = (s: string) =>
-  /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(s) && s.length <= 254 && !CONTROL_CHARS.test(s)
+  // The length first: the pattern is slow on a very long string.
+  s.length <= 254 && /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(s) && !CONTROL_CHARS.test(s)
 
 /** Used in email subjects, so no line breaks or control characters. */
 export const validName = (s: string) => s.length > 0 && s.length <= 200 && !CONTROL_CHARS.test(s)

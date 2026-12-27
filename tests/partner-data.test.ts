@@ -430,7 +430,7 @@ describe("sendLoginLink", () => {
   const ORIGIN = "https://p.example"
   const SARAH = { id: 1, email: "s@example.com", session: null }
   const send = (owner: { id: number; email: string; session: string | null }) =>
-    sendLoginLink(env, owner, ORIGIN, 60_000, { purpose: "sign_in" }, (l) => loginLinkEmail(owner.email, "S", l))
+    sendLoginLink(env, owner, ORIGIN, 60_000, "sign_in", (l) => loginLinkEmail(owner.email, "S", l))
   const links = () =>
     db.raw
       .prepare("SELECT token_hash, partner_id, purpose, new_email, created_at, expires_at FROM login_links")
@@ -438,7 +438,7 @@ describe("sendLoginLink", () => {
 
   it("stores the link's hash and emails the link", async () => {
     const before = Date.now()
-    const r = await sendLoginLink(env, SARAH, ORIGIN, 15 * 60_000, { purpose: "sign_in" }, (l) =>
+    const r = await sendLoginLink(env, SARAH, ORIGIN, 15 * 60_000, "sign_in", (l) =>
       loginLinkEmail("s@example.com", "Sarah", l),
     )
     expect(r?.sent).toBe(true)
@@ -451,16 +451,9 @@ describe("sendLoginLink", () => {
     expect(Date.parse(row.created_at)).toBeGreaterThanOrEqual(before)
   })
 
-  it("records the new address on an email-change link", async () => {
-    await sendLoginLink(env, SARAH, ORIGIN, 1000, { purpose: "email_change", newEmail: "new@example.com" }, (l) =>
-      loginLinkEmail("new@example.com", "S", l),
-    )
-    expect(links()[0]).toMatchObject({ purpose: "email_change", new_email: "new@example.com" })
-  })
-
   it("sends no new link while a recent one of the same purpose is unused", async () => {
     const make = (purpose: "sign_in" | "welcome", owner = SARAH) =>
-      sendLoginLink(env, owner, ORIGIN, 60_000, { purpose }, (l) => loginLinkEmail("s@example.com", "S", l), {
+      sendLoginLink(env, owner, ORIGIN, 60_000, purpose, (l) => loginLinkEmail("s@example.com", "S", l), {
         unlessUnusedWithinMs: 60_000,
       })
     expect(await make("sign_in")).not.toBeNull()
@@ -472,7 +465,7 @@ describe("sendLoginLink", () => {
 
   it("always sends without unlessUnusedWithinMs", async () => {
     const make = () =>
-      sendLoginLink(env, SARAH, ORIGIN, 60_000, { purpose: "sign_in" }, (l) => loginLinkEmail("s@example.com", "S", l))
+      sendLoginLink(env, SARAH, ORIGIN, 60_000, "sign_in", (l) => loginLinkEmail("s@example.com", "S", l))
     expect(await make()).not.toBeNull()
     expect(await make()).not.toBeNull()
     expect(email.sent).toHaveLength(2)
@@ -504,20 +497,6 @@ describe("sendLoginLink", () => {
     expect(await send({ ...SARAH, session: "live" })).not.toBeNull()
   })
 
-  it("checks the session on an email-change link too", async () => {
-    const change = (session: string) =>
-      sendLoginLink(
-        env,
-        { ...SARAH, session },
-        ORIGIN,
-        1000,
-        { purpose: "email_change", newEmail: "n@example.com" },
-        (l) => loginLinkEmail("n@example.com", "S", l),
-      )
-    expect(await change("ended")).toBeNull()
-    expect(links()).toHaveLength(0)
-  })
-
   it("makes no link for a session whose partner is disabled", async () => {
     db.raw.exec(`INSERT INTO sessions (token_hash, partner_id, created_at, expires_at)
       VALUES ('live', 1, '2026-01-01', '2999-01-01T00:00:00.000Z'); UPDATE partners SET status = 'disabled' WHERE id = 1`)
@@ -527,9 +506,7 @@ describe("sendLoginLink", () => {
   it("deletes a link it couldn't send", async () => {
     vi.spyOn(console, "error").mockImplementation(() => {})
     env.EMAIL = undefined
-    const r = await sendLoginLink(env, SARAH, ORIGIN, 60_000, { purpose: "sign_in" }, (l) =>
-      loginLinkEmail("s@example.com", "S", l),
-    )
+    const r = await sendLoginLink(env, SARAH, ORIGIN, 60_000, "sign_in", (l) => loginLinkEmail("s@example.com", "S", l))
     expect(r).toEqual({ sent: false, hash: expect.any(String) })
     expect(links()).toHaveLength(0)
   })

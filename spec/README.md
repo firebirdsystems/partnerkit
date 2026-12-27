@@ -93,8 +93,9 @@ sales: each answer is "within the last N days", and N is in `windows`.
   - `ok`: a signed Stripe event reached its endpoint within `webhook_days`
   - `quiet`: one has, but not that recently
   - `never`: none has
-  - `not_configured`: the endpoint has no signing secret, or the product's
-    config needs a Stripe key that isn't set
+  - `not_configured`: the endpoint has no signing secret, or the product has
+    `promotionCodes` and no Stripe key. Another key that is missing doesn't
+    show here; the admin's Test page checks for it.
 
 For a product that hears from Stripe less than once in `webhook_days`, the
 moment `quiet` turns to `ok` shows that an event arrived that day. The status
@@ -233,6 +234,7 @@ the site out of its config: the site is refused at once, and the grants are
 deleted by the next daily run.
 
 Other answers: `401` for a request that isn't signed by an allowed site, or
-whose claims don't fit; `400` for one without the claim it needs; `404` from
+whose claims don't fit, and for a feed request without a `grant`; `400` from
+`/connect/v1/grants` without the claim it needs; `404` from
 a program that allows no site; `503` when the site's keys couldn't be
 fetched.

@@ -80,10 +80,11 @@ pre { overflow-x:auto; background:var(--card); border:1px solid var(--border); b
 .hp { display:none; }
 `
 
+/** `csp` adds directives to the Content-Security-Policy. It can't be used with `script`, which sets script-src. */
 export function page(
   title: string,
   body: string,
-  opts: { nav: [string, string][]; brand: string; script?: string; status?: number; index?: boolean },
+  opts: { nav: [string, string][]; brand: string; script?: string; csp?: string; status?: number; index?: boolean },
 ): Response {
   const look = program().look
   const logo = look?.logo && new URL(look.logo)
@@ -98,7 +99,7 @@ ${opts.index ? "" : `<meta name="robots" content="noindex">`}<title>${esc(title)
       "Content-Type": "text/html; charset=utf-8",
       "Cache-Control": "no-store",
       "X-Frame-Options": "DENY",
-      "Content-Security-Policy": `default-src 'none'; style-src 'unsafe-inline';${opts.script ? " script-src 'self';" : ""}${logo ? ` img-src ${logo.origin};` : ""} form-action 'self'; frame-ancestors 'none'; base-uri 'none'`,
+      "Content-Security-Policy": `default-src 'none'; style-src 'unsafe-inline';${opts.script ? " script-src 'self';" : ""}${logo ? ` img-src ${logo.origin};` : ""}${opts.csp ?? ""} form-action 'self'; frame-ancestors 'none'; base-uri 'none'`,
       // "no-referrer" would make browsers send `Origin: null` on form POSTs, which the origin check
       // refuses.
       "Referrer-Policy": "same-origin",

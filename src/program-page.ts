@@ -12,6 +12,7 @@ import { esc, money, page } from "./html"
 import { productTerms } from "./partner-data"
 import { commonTerms, isPlain, termsText } from "./terms"
 import { publicTotals, type Totals } from "./totals"
+import { TURNSTILE_CSP, turnstileWidget } from "./turnstile"
 
 /** Which of the two pages a request is for, if either. */
 function matchProgramPage(req: Request, env: Env): "page" | "thanks" | null {
@@ -63,6 +64,7 @@ export async function handleProgramPage(req: Request, env: Env): Promise<Respons
   }
 
   const totals = await publicTotals(env)
+  const widget = turnstileWidget(env)
   const products = offeredProducts()
   const names = products.map(([, p]) => p.name)
   const cards = products.map(
@@ -96,7 +98,7 @@ ${commonTerms([])
     <input name="code" maxlength="100" autocomplete="off" autocapitalize="characters" spellcheck="false"></label>
   <label>Where would you share us? <span class="muted">(your newsletter, podcast, site, audience size)</span>
     <textarea name="about" rows="5" maxlength="2000"></textarea></label>${agreementField()}
-  <label class="hp" hidden aria-hidden="true">Leave this empty <input name="company_url" tabindex="-1" autocomplete="off"></label>
+  <label class="hp" hidden aria-hidden="true">Leave this empty <input name="company_url" tabindex="-1" autocomplete="off"></label>${widget}
   <button>Send application</button>
 </form>
 <h2 id="feed">For developers: the partner feed</h2>
@@ -126,6 +128,6 @@ last pull: pass the <code>next_since</code> that pull's first page returned. It 
 <p>You can have several tokens, one for each script or dashboard, and revoke each on the Account page. Whatever holds a token can also give it up
 itself: <code>DELETE /feed/v1/token</code> with that token revokes it.</p>
 <p>The feed carries what the portal shows and nothing more: no customer details, ever.</p>`,
-    { nav: [["/portal", "Partner sign-in"]], brand: `${company} Partners`, index: true },
+    { nav: [["/portal", "Partner sign-in"]], brand: `${company} Partners`, index: true, csp: widget && TURNSTILE_CSP },
   )
 }

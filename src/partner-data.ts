@@ -8,6 +8,7 @@ import { sendEmail, type Message } from "./email"
 import { offeredProducts, program, type ProductConfig } from "./config"
 import type { D1Database, D1PreparedStatement } from "./d1"
 import type { Env, Product } from "./env"
+import { DAY_MS } from "./time"
 import { newToken } from "./tokens"
 
 /** A partners row, as schema/0001_init.sql defines it. */
@@ -468,7 +469,6 @@ export function revokeAccess(
 }
 
 type LinkPurpose = { purpose: "sign_in" | "welcome" } | { purpose: "email_change"; newEmail: string }
-type LoginLink = { link: string; hash: string }
 
 /** Who a link is for, as last read. `session` is null when no one is signed in. */
 export interface LinkOwner {
@@ -478,27 +478,28 @@ export interface LinkOwner {
 }
 
 /**
- * Creates a single-use login link and stores its hash. An email_change link also sets newEmail when
- * used.
+ * A single-use login link, and the statement that stores its hash. An email_change link also sets
+ * newEmail when used.
  *
- * Returns null if the owner is out of date or, with unlessUnusedWithinMs, if a recent link of the
- * same purpose is still unused. The checks and the insert are one statement.
+ * The statement stores nothing if the owner is out of date, if another partner uses newEmail or,
+ * with unlessUnusedWithinMs, if a recent link of the same purpose is still unused.
  */
-async function createLoginLink(
-  env: Env,
+async function draftLoginLink(
+  db: D1Database,
   owner: LinkOwner,
   origin: string,
   ttlMs: number,
   kind: LinkPurpose,
-  opts: { unlessUnusedWithinMs?: number },
-): Promise<LoginLink | null> {
+  opts: { unlessUnusedWithinMs?: number } = {},
+): Promise<{ link: string; hash: string; insert: D1PreparedStatement }> {
   const { token, hash } = await newToken()
   const at = Date.now()
   const since = opts.unlessUnusedWithinMs === undefined ? null : new Date(at - opts.unlessUnusedWithinMs).toISOString()
-  const { meta } = await env
-    .DB!.prepare(
+  const insert = db
+    .prepare(
       `INSERT INTO login_links (token_hash, partner_id, created_at, expires_at, purpose, new_email) SELECT ?1, ?2, ?3, ?4, ?5, ?6
        WHERE EXISTS (SELECT 1 FROM partners WHERE id = ?2 AND email = ?8 AND status = 'active')
+         AND (?6 IS NULL OR NOT EXISTS (SELECT 1 FROM partners WHERE email = ?6))
          AND (?9 IS NULL OR ${liveSession("?9", "?2", "?3")})
          AND (?7 IS NULL OR NOT EXISTS
            (SELECT 1 FROM login_links WHERE partner_id = ?2 AND purpose = ?5 AND used_at IS NULL AND created_at > ?7))`,
@@ -514,26 +515,66 @@ async function createLoginLink(
       owner.email,
       owner.session,
     )
-    .run()
-  return meta.changes > 0 ? { link: `${origin}/portal/login/${token}`, hash } : null
+  return { link: `${origin}/portal/login/${token}`, hash, insert }
 }
 
-/**
- * Creates a login link and emails it. If sending fails, the link is deleted so it doesn't block the
- * next request. Returns null if no link was created.
- */
+/** Emails a stored link. If sending fails, the link is deleted so it doesn't block the next request. */
+async function emailLink(env: Env, hash: string, message: Message): Promise<boolean> {
+  const sent = await sendEmail(env, message)
+  if (!sent) await env.DB!.prepare("DELETE FROM login_links WHERE token_hash = ?").bind(hash).run()
+  return sent
+}
+
+/** Creates a login link and emails it. Returns null if no link was created. */
 export async function sendLoginLink(
   env: Env,
   owner: LinkOwner,
   origin: string,
   ttlMs: number,
-  kind: LinkPurpose,
+  purpose: "sign_in" | "welcome",
   message: (link: string) => Message,
   opts: { unlessUnusedWithinMs?: number } = {},
 ): Promise<{ sent: boolean; hash: string } | null> {
-  const created = await createLoginLink(env, owner, origin, ttlMs, kind, opts)
-  if (!created) return null
-  const sent = await sendEmail(env, message(created.link))
-  if (!sent) await env.DB!.prepare("DELETE FROM login_links WHERE token_hash = ?").bind(created.hash).run()
-  return { sent, hash: created.hash }
+  const { link, hash, insert } = await draftLoginLink(env.DB!, owner, origin, ttlMs, { purpose }, opts)
+  if ((await insert.run()).meta.changes === 0) return null
+  return { sent: await emailLink(env, hash, message(link)), hash }
+}
+
+/**
+ * Records a request for a new sign-in email and stores its link, in one batch. A partner who then
+ * cancels always finds the link there to delete, however late its email goes out.
+ *
+ * Returns null if the partner is at the day's cap. Otherwise `send` emails the link, or does
+ * nothing if none was stored.
+ */
+export async function requestEmailChange(
+  env: Env,
+  owner: LinkOwner,
+  origin: string,
+  newEmail: string,
+  limits: { ttlMs: number; perDay: number },
+  message: (link: string) => Message,
+): Promise<{ send: () => Promise<unknown> } | null> {
+  const db = env.DB!
+  const at = Date.now()
+  const { link, hash, insert } = await draftLoginLink(db, owner, origin, limits.ttlMs, {
+    purpose: "email_change",
+    newEmail,
+  })
+  const [counted, stored] = await db.batch([
+    db
+      .prepare(
+        `INSERT INTO email_change_requests (partner_id, requested_at) SELECT ?1, ?2
+         WHERE (SELECT COUNT(*) FROM email_change_requests WHERE partner_id = ?1 AND requested_at > ?3) < ?4`,
+      )
+      .bind(owner.id, new Date(at).toISOString(), new Date(at - DAY_MS).toISOString(), limits.perDay),
+    insert,
+  ])
+  const made = stored!.meta.changes > 0
+  if (counted!.meta.changes === 0) {
+    // Over the cap. No one was given this link, so it only has to be tidied away.
+    if (made) await db.prepare("DELETE FROM login_links WHERE token_hash = ?").bind(hash).run()
+    return null
+  }
+  return { send: async () => made && emailLink(env, hash, message(link)) }
 }

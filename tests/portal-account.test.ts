@@ -73,6 +73,21 @@ describe("saving the account", () => {
     })
   })
 
+  it("saves nothing, and emails no one, past the limit on PayPal changes", async () => {
+    const keys: string[] = []
+    h.env.LOGIN_LIMITER = { limit: async ({ key }) => (keys.push(key), { success: false }) }
+    const before = h.email.sent.length
+    expect(location(await save({ name: "New", paypal_email: "thief@example.com" }))).toContain("err=Not saved")
+    expect(h.db.raw.prepare("SELECT name, paypal_email FROM partners").get()).toEqual({
+      name: "Sarah",
+      paypal_email: "pay@example.com",
+    })
+    expect(h.email.sent).toHaveLength(before)
+    expect(keys).toEqual([expect.stringMatching(/^paypal:\d+$/)])
+    // The limit is on that change only.
+    expect(location(await save({ name: "New" }))).toBe("/portal/account?msg=Saved.")
+  })
+
   it("redirects invalid details back to the form without saving", async () => {
     for (const form of [{ email: "nope" }, { name: "" }, { paypal_email: "nope" }] as Record<string, string>[]) {
       const res = await save(form)

@@ -29,7 +29,7 @@ function address(from: string | { email: string; name: string }): string {
 export function resend(apiKey: string | undefined): SendEmail {
   return {
     async send(message) {
-      if (!apiKey) throw new Error("the Resend API key is not set")
+      if (!apiKey) throw Object.assign(new Error("the Resend API key is not set"), { code: "not_offered" })
       const signal = AbortSignal.timeout(RESEND_TIMEOUT_MS)
       const post = () =>
         fetch("https://api.resend.com/emails", {
@@ -58,7 +58,16 @@ export function resend(apiKey: string | undefined): SendEmail {
         res = await post()
         wait = rateLimitWait(res)
       }
-      if (!res.ok) throw new Error(`Resend returned ${res.status}: ${(await res.text()).slice(0, 300)}`)
+      if (!res.ok) {
+        const answer = (await res.text()).slice(0, 300)
+        const error = new Error(`Resend returned ${res.status}: ${answer}`)
+        // About the key, the From domain or a limit, and not about this recipient. Until a domain is
+        // verified, Resend still sends to the account's own address, so that refusal is about one.
+        const oneAddress = /only send testing emails to your own/i.test(answer)
+        if (([401, 403, 429].includes(res.status) && !oneAddress) || /API key is invalid/i.test(answer))
+          Object.assign(error, { code: "not_offered" })
+        throw error
+      }
       // Accepted. An answer that can't be read doesn't make the send a failure.
       const { id } = (await res.json().catch(() => ({}))) as { id?: unknown }
       return { messageId: typeof id === "string" ? id : "" }

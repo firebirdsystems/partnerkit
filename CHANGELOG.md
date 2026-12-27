@@ -8,6 +8,36 @@ include breaking changes; each one is called out here.
 A release that changes the database adds a file to `schema/`. Deploying with
 the template's `npm run deploy` applies it before the new code goes up.
 
+## Unreleased
+
+- **Turnstile on the application form.** Set `TURNSTILE_SECRET` and every
+  application must pass Cloudflare Turnstile's check before it is stored or
+  emailed to you. The built-in program page shows the widget once
+  `TURNSTILE_SITEKEY` is set. Off by default. If the form is on your own site,
+  add the widget there before you set the secret, or applications are refused.
+  See [Turnstile](docs/turnstile.md).
+- **Misspelled settings are refused.** A name in `program.config.ts` that isn't a
+  setting now stops the deploy, in products and their `terms` too. It used to be
+  ignored: `stripeAcount` could credit a sale to the wrong product. **If your
+  config has a stray name, remove it before you deploy.**
+- **Withdraw a new sign-in email.** A partner who mistyped it can cancel the
+  change on the Account page. Until now its link worked for 24 hours regardless.
+  Cancelling also stops a link whose email hasn't gone out yet.
+- **Emails to all partners wait when the email service refuses everything**, such
+  as when a quota is used up, instead of listing everyone as failed. The weekly email
+  tells you if that lasts more than two days. A notice
+  whose last group was cut off can be retried from its page straight away.
+- Fixed: a partial refund could leave a commission one cent too low, when the
+  exact amount ended in half a cent. A later event about such a sale corrects it.
+- Fixed: the end of a long application could be cut off, at one character for
+  each line break.
+- Fixed: an end date of 9999-12-31 matched nothing.
+- PayPal email changes in the portal are limited to a few a minute, as each sends
+  two emails.
+- New guides: [the fields a form on your own site
+  needs](docs/customizing.md#the-form-on-your-own-site) and [deleting someone's
+  details](docs/deleting.md).
+
 ## 0.7.0
 
 - **Partner terms.** `agreement: { url, version }` in the program config names

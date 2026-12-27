@@ -434,3 +434,10 @@ describe("refunds and disputes", () => {
     })
   })
 })
+
+it("rounds a share of exactly half a cent up, as the sale itself is", async () => {
+  // Earns 50, and 29 of the 100 paid is kept: 14.5.
+  await recordSale(t.env, sale({ basisCents: 167, chargedCents: 100 }))
+  await updateCharge(t.env, { id: "ch_1", paymentIntent: "pi_1", refunded: { of: 100, amount: 71, at: 5 } })
+  expect(t.row("pi_1")).toMatchObject({ earned_cents: 50, amount_cents: 15 })
+})

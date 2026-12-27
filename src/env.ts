@@ -51,6 +51,11 @@ export interface Env {
   /** Overrides the config's site, for a staging deploy or the tests. */
   SITE_ORIGIN?: string
 
+  /** The secret key of a Cloudflare Turnstile widget. Set, every application must pass its check (docs/turnstile.md). */
+  TURNSTILE_SECRET?: string
+  /** That widget's site key, for the built-in program page. A form on another site has it in its own HTML. */
+  TURNSTILE_SITEKEY?: string
+
   /** Per-IP and per-email limits on login links, applications and the feed. Unset means unlimited (tests, local dev). */
   LOGIN_LIMITER?: RateLimit
   APPLY_LIMITER?: RateLimit
@@ -59,7 +64,8 @@ export interface Env {
 
 /**
  * The send_email binding (Cloudflare Email Service), or another service in its place. Only the
- * structured form is declared. send() throws when the message isn't accepted.
+ * structured form is declared. send() throws when the message isn't accepted. An error whose `code` is
+ * "not_offered" says that nothing can be sent for now, so an email to every partner stops and waits.
  */
 export interface SendEmail {
   send(message: {

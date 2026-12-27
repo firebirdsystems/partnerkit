@@ -25,6 +25,7 @@
   //   STRIPE_KEY_<ID>              per subscription product: a restricted key, Invoices read and Charges read
   //                                (also needed by a product with a stripeAccount; see the README)
   //   ACCESS_AUD                   the Access application's AUD tag
+  //   TURNSTILE_SECRET             optional: keeps bots off the application form (docs/turnstile.md in the package)
   "vars": {
     "ACCESS_TEAM_DOMAIN": "your-team.cloudflareaccess.com",
     // Sign-in links and notices come from here. The domain must be set up

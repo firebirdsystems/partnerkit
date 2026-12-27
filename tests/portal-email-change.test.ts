@@ -148,6 +148,7 @@ describe("asking for a new sign-in email", () => {
     )
     expect(location(capped)).toContain("too many sign-in email changes")
     expect(h.email.sent).toHaveLength(sent)
+    expect(count(h, "SELECT COUNT(*) AS n FROM login_links WHERE purpose = 'email_change' AND used_at IS NULL")).toBe(0)
     // A day later the sweep clears the count.
     await sweep(h.env, new Date(Date.now() + 86_400_000 + 1000).toISOString())
     expect(h.db.raw.prepare("SELECT COUNT(*) AS n FROM email_change_requests").get()).toEqual({ n: 0 })
@@ -271,5 +272,94 @@ describe("confirming the change", () => {
     const winner = results.find((r) => r.status === 303)!
     expect(results.map((r) => r.status).sort()).toEqual([303, 400])
     expect((await h.call("/portal", { cookie: winner.headers.get("Set-Cookie")!.split(";")[0] })).status).toBe(200)
+  })
+})
+
+describe("withdrawing a new sign-in email", () => {
+  const CANCEL = "/portal/account/cancel-email"
+  const offered = async () => (await (await h.call("/portal/account", { cookie })).text()).includes(CANCEL)
+
+  it("is offered only while a change may be waiting", async () => {
+    vi.useFakeTimers({ toFake: ["Date"], now: Date.parse("2026-06-01T00:00:00.000Z") })
+    cookie = await h.signIn()
+    expect(await offered()).toBe(false)
+    await save({ email: "new@example.com" })
+    expect(await offered()).toBe(true)
+    vi.setSystemTime(Date.parse("2026-06-02T00:00:00.000Z"))
+    expect(await offered()).toBe(false)
+  })
+
+  it("stops the link that was sent, and leaves the session and the email alone", async () => {
+    await save({ email: "typo@example.com" })
+    const link = new URL(h.email.links().at(-1)!).pathname
+    expect(location(await h.post(CANCEL, {}, { cookie }))).toContain("msg=Cancelled")
+    expect((await h.post(link)).status).toBe(400)
+    expect(h.db.raw.prepare("SELECT email FROM partners").get()).toEqual({ email: "sarah@example.com" })
+    expect((await h.call("/portal/account", { cookie })).status).toBe(200)
+  })
+
+  it("stops a link whose email hasn't gone out yet", async () => {
+    // The email goes out after the answer, so the partner can cancel first.
+    let release!: () => void
+    const held = new Promise<void>((r) => (release = r))
+    const real = h.env.EMAIL!
+    h.env = { ...h.env, EMAIL: { send: async (m) => (await held, real.send(m)) } }
+    const before = h.email.sent.length
+    const saving = save({ email: "typo@example.com" })
+    await vi.waitFor(() => expect(count(h, "SELECT COUNT(*) AS n FROM email_change_requests")).toBe(1))
+    expect(location(await h.post(CANCEL, {}, { cookie }))).toContain("msg=Cancelled")
+    release()
+    await saving
+    expect(h.email.sent).toHaveLength(before + 1)
+    expect((await useLatestLink()).status).toBe(400)
+    expect(h.db.raw.prepare("SELECT email FROM partners").get()).toEqual({ email: "sarah@example.com" })
+  })
+
+  it("never has a request on record without its link", async () => {
+    const seen: number[][] = []
+    const real = h.env.DB!
+    const look = () =>
+      seen.push([
+        count(h, "SELECT COUNT(*) AS n FROM email_change_requests"),
+        count(h, "SELECT COUNT(*) AS n FROM login_links WHERE purpose = 'email_change'"),
+      ])
+    h.env = {
+      ...h.env,
+      DB: { prepare: (sql) => (look(), real.prepare(sql)), batch: (st) => real.batch(st).finally(look) } as typeof real,
+    }
+    await save({ email: "new@example.com" })
+    expect(seen).toContainEqual([1, 1])
+    expect(seen.filter(([asked, links]) => asked !== links)).toEqual([])
+  })
+
+  it("isn't offered once the change is made", async () => {
+    await save({ email: "new@example.com" })
+    const used = await useLatestLink()
+    cookie = used.headers.get("Set-Cookie")!.split(";")[0]!
+    expect(await offered()).toBe(false)
+  })
+
+  it("looks the same for an address another partner uses, which gets no link", async () => {
+    h.addPartner({ email: "other@example.com", code: "other" })
+    await save({ email: "other@example.com" })
+    expect(await offered()).toBe(true)
+  })
+
+  it("leaves a sign-in link that is waiting, and the record of used ones", async () => {
+    await save({ email: "new@example.com" })
+    await h.post("/portal/login", { email: "sarah@example.com" })
+    const signIn = new URL(h.email.links().at(-1)!).pathname
+    h.db.raw.exec("UPDATE login_links SET used_at = '2020' WHERE purpose = 'email_change'")
+    await h.post(CANCEL, {}, { cookie })
+    expect(count(h, "SELECT COUNT(*) AS n FROM login_links WHERE purpose = 'email_change'")).toBe(1)
+    expect((await h.post(signIn)).status).toBe(303)
+  })
+
+  it("needs a session, and touches no one else's link", async () => {
+    await save({ email: "new@example.com" })
+    expect((await h.post(CANCEL)).status).toBe(403)
+    h.addPartner({ email: "other@example.com", code: "other" })
+    await h.post(CANCEL, {}, { cookie: await h.signIn("other@example.com") })
+    expect(count(h, "SELECT COUNT(*) AS n FROM login_links WHERE purpose = 'email_change'")).toBe(1)
   })
 })

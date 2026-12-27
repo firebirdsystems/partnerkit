@@ -14,6 +14,7 @@ import { PARTNER_FIELDS_HELP, partnerFields } from "./partner-fields"
 import { now } from "./time"
 import { errorPage, redirect } from "./html"
 import { REQUESTED_CLASH } from "./partner-data"
+import { checkTurnstile } from "./turnstile"
 
 const MAX_ABOUT = 2000
 // Longer than any code, so the admin can still read an invalid one.
@@ -24,7 +25,8 @@ export async function handleApply(req: Request, env: Env, ctx: ExecutionContext)
   // Accept the site's bare domain and its www form.
   const site = siteUrl(env, "")
   const { protocol, host } = new URL(site)
-  const field = await readForm(req, [site, `${protocol}//${host.startsWith("www.") ? host.slice(4) : `www.${host}`}`])
+  const origins = [site, `${protocol}//${host.startsWith("www.") ? host.slice(4) : `www.${host}`}`]
+  const field = await readForm(req, origins)
   if (field instanceof Response) return field
   if (!(await underRateLimit(env.APPLY_LIMITER, `ip:${clientIp(req)}`))) {
     return problem(env, "Too many applications from your network just now. Please try again in a few minutes.", 429)
@@ -44,7 +46,34 @@ export async function handleApply(req: Request, env: Env, ctx: ExecutionContext)
       "Please agree to the partner terms to apply. If you did, they have changed since the page loaded: go back, reload it and try again.",
       400,
     )
-  const about = field("about").slice(0, MAX_ABOUT)
+  // Last, because a token works once: a mistake above shouldn't use it up.
+  if (env.TURNSTILE_SECRET) {
+    const checked = await checkTurnstile(
+      env.TURNSTILE_SECRET,
+      { token: field("cf-turnstile-response"), email, ip: req.headers.get("CF-Connecting-IP") },
+      origins.map((o) => new URL(o).hostname),
+    )
+    if (checked === "missing")
+      return problem(
+        env,
+        "The check that you aren't a bot hadn't finished. Use your browser's Back button, wait for it to finish and send the form again. If you see no check there, something may be blocking challenges.cloudflare.com, such as an ad blocker.",
+        403,
+      )
+    if (checked === "refused")
+      return problem(
+        env,
+        "We couldn't confirm that you aren't a bot. Go back, reload the form, wait for its check to finish and send it again.",
+        403,
+      )
+    if (checked === "unavailable")
+      return problem(
+        env,
+        "We couldn't run the check that keeps bots out, so your application wasn't sent. Please try again in a few minutes.",
+        503,
+      )
+  }
+  // A browser counts a line break as one character for maxlength, but sends two.
+  const about = field("about").replace(/\r\n/g, "\n").slice(0, MAX_ABOUT)
   // Only a hint for the admin. An invalid code isn't stored, but the email shows what was typed.
   const typedCode = field("code").replace(/\s+/g, " ").trim().slice(0, MAX_TYPED_CODE)
   const requestedCode = normalizeCode(typedCode)
