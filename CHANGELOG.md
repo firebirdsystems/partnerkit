@@ -8,7 +8,7 @@ include breaking changes; each one is called out here.
 A release that changes the database adds a file to `schema/`. Deploying with
 the template's `npm run deploy` applies it before the new code goes up.
 
-## Unreleased
+## 0.8.0
 
 - **Turnstile on the application form.** Set `TURNSTILE_SECRET` and every
   application must pass Cloudflare Turnstile's check before it is stored or
