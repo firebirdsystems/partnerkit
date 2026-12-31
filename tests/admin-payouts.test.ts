@@ -130,6 +130,122 @@ describe("recording a payout", () => {
     expect(location(res).msg).toMatch(/^Recorded €40\.00 \(po_[0-9a-f]{32}\)\.$/)
   })
 
+  describe("when the partner has been paid since the page loaded", () => {
+    /** The page's own form for the partner, filled in. */
+    async function loaded(id: number, ref: string): Promise<Record<string, string>> {
+      const [row] = rowsAfter((await t.get("/admin/payouts")).html, "<h1>Payable balances</h1>")
+      const fields = [...row[4].matchAll(/name="(\w+)" value="([^"]*)"/g)].map((m) => [m[1], m[2]])
+      const form = Object.fromEntries(fields) as Record<string, string>
+      expect(form).toMatchObject({ partner_id: String(id), seen: expect.stringMatching(/^\d+$/) })
+      return { ...form, paypal_ref: ref }
+    }
+    const again = (id: number, cents: number) =>
+      insertCommission(t.db, { id: `again${id}`, partner_id: id, state: "payable", amount_cents: cents })
+
+    it("doesn't take a new balance of the same amount for the old one", async () => {
+      const id = payable(3000)
+      const mine = await loaded(id, "MINE")
+      await t.post("/admin/payouts", await loaded(id, "OTHER"))
+      again(id, 3000)
+      const html = await (await t.post("/admin/payouts", mine)).text()
+      expect(html).toContain("The payable balance is a new one of $30.00")
+      expect(html).toContain("Recorded since the page loaded: $30.00 as OTHER.")
+      expect(paid()).toBe(1)
+      // The page as it is now is for the new balance.
+      expect(location(await t.post("/admin/payouts", await loaded(id, "NEW"))).msg).toMatch(/^Recorded \$30\.00/)
+    })
+
+    it("refuses it in the moment it is recorded too", async () => {
+      const id = payable(3000)
+      const mine = await loaded(id, "MINE")
+      const real = t.db
+      t.env.DB = beforeFirstBatch(real, () => {
+        real.raw.exec(
+          `INSERT INTO payouts VALUES ('po_x', ${id}, 3000, 'usd', 'OTHER', '2026-01-01T00:00:00.000Z', 'x');
+           UPDATE commissions SET state = 'paid', payout_id = 'po_x'`,
+        )
+        again(id, 3000)
+      })
+      expect(await (await t.post("/admin/payouts", mine)).text()).toContain("$30.00 as OTHER")
+      expect(paid()).toBe(1)
+    })
+
+    it("counts a payout recorded while the page was being put together", async () => {
+      const id = payable(3000)
+      const real = t.db
+      let last = false
+      let done = false
+      t.env.DB = {
+        batch: (statements) => real.batch(statements),
+        prepare: (sql) => {
+          if (last && !done) {
+            done = true
+            real.raw.exec(`INSERT INTO payouts VALUES ('po_x', ${id}, 3000, 'usd', 'MEANWHILE', '2026-01-01', 'x')`)
+          }
+          last ||= sql.includes("MAX(rowid)")
+          return real.prepare(sql)
+        },
+      }
+      const form = await loaded(id, "MINE")
+      expect(done).toBe(true)
+      expect(await (await t.post("/admin/payouts", form)).text()).toContain("$30.00 as MEANWHILE")
+    })
+
+    it("says what was recorded, when the balance is another, and still takes one sent separately", async () => {
+      const id = payable(3000)
+      const mine = await loaded(id, "MINE")
+      await t.post("/admin/payouts", await loaded(id, "OTHER"))
+      const html = await (await t.post("/admin/payouts", mine)).text()
+      expect(html).toContain("was $30.00 when the page loaded and is $0.00 now")
+      expect(html).toContain("$30.00 as OTHER. If that is the payment you sent, there is nothing more to record.")
+      expect(html).toContain("If $30.00 has already been sent as MINE, separately from that, record it as sent.")
+      expect(paid()).toBe(1)
+      expect(location(await t.post("/admin/payouts", { ...mine, sent: "1" })).msg).toMatch(/^Recorded \$30\.00/)
+    })
+
+    it("says so when it is this payment that was recorded, as when the button is pressed twice", async () => {
+      const mine = await loaded(payable(3000), "PP-1")
+      await t.post("/admin/payouts", mine)
+      expect(location(await t.post("/admin/payouts", { ...mine, paypal_ref: "pp-1" })).msg).toBe(
+        "The payout with reference pp-1 is already recorded.",
+      )
+      expect(paid()).toBe(1)
+    })
+
+    it("says what was recorded when the new balance is in a PayPal file, too", async () => {
+      const id = payable(3000)
+      const mine = await loaded(id, "MINE")
+      await t.post("/admin/payouts", await loaded(id, "OTHER"))
+      again(id, 3000)
+      await t.post("/admin/payouts/file", { currency: "usd" })
+      const { err } = location(await t.post("/admin/payouts", mine))
+      expect(err).toMatch(
+        /^Recorded since the page loaded: \$30\.00 as OTHER\. If that is the payment you sent, there is nothing more to record\. This partner has a payment in the open PayPal file/,
+      )
+      expect(location(await t.post("/admin/payouts", { ...mine, paypal_ref: "OTHER" })).msg).toBe(
+        "The payout with reference OTHER is already recorded.",
+      )
+      expect(paid()).toBe(1)
+    })
+
+    it("doesn't take a reference for another that differs in the case of a letter like Ä", async () => {
+      const id = payable(3000)
+      const mine = await loaded(id, "MÄRZ")
+      await t.post("/admin/payouts", await loaded(id, "März"))
+      const html = await (await t.post("/admin/payouts", mine)).text()
+      expect(html).toContain("$30.00 as März. If that is the payment you sent")
+      expect(location(await t.post("/admin/payouts", { ...mine, sent: "1" })).msg).toMatch(/^Recorded \$30\.00/)
+      expect(paid()).toBe(2)
+    })
+
+    it("doesn't mind a payout in another currency", async () => {
+      const id = payable(3000)
+      const mine = await loaded(id, "MINE")
+      t.db.raw.exec(`INSERT INTO payouts VALUES ('po_e', ${id}, 3000, 'eur', 'EUR', '2026-01-01', 'x')`)
+      expect(location(await t.post("/admin/payouts", mine)).msg).toMatch(/^Recorded \$30\.00/)
+    })
+  })
+
   describe("when the balance changed since the page loaded", () => {
     const form = (id: number, over: Record<string, string> = {}) => ({
       partner_id: String(id),

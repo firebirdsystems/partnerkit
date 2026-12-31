@@ -1,7 +1,15 @@
 /** Payable balances, the PayPal file, and recording a payout. */
 
 import { emailsPerRun } from "../email-run"
-import { isFinalBalance, minimumPayout, recordPayout } from "../commissions"
+import {
+  type LaterPayout,
+  foldRef,
+  isFinalBalance,
+  lastPayout,
+  minimumPayout,
+  readSeen,
+  recordPayout,
+} from "../commissions"
 import { payoutEmail, sendEmail } from "../email"
 import type { Env } from "../env"
 import { back, day, esc, money, table } from "../html"
@@ -96,10 +104,17 @@ export async function makePaypalFile(env: Env, asked: string): Promise<Response>
   )
 }
 
-/** `fileAt` makes it the partner's payment in the PayPal file made at that time. */
-const recordForm = (partnerId: number, email: string, currency: string, cents: number, fileAt = "") =>
+/** Payouts in a sentence: "$30.00 as TX1, $5.00 as TX2". */
+export const payoutList = (payouts: LaterPayout[], currency: string) =>
+  payouts.map((p) => `${money(p.cents, currency)} as ${p.ref}`).join(", ")
+
+/**
+ * `from` is the time of the PayPal file that the payment is in or, for a balance, the last payout
+ * there was when it was read.
+ */
+const recordForm = (partnerId: number, email: string, currency: string, cents: number, from: string | number) =>
   `<form class="inline" method="post" action="/admin/payouts">
-             ${fileAt ? `<input type="hidden" name="file_at" value="${esc(fileAt)}">` : ""}<input type="hidden" name="partner_id" value="${partnerId}"><input type="hidden" name="paypal_email" value="${esc(email)}"><input type="hidden" name="currency" value="${esc(currency)}"><input type="hidden" name="amount_cents" value="${cents}">
+             <input type="hidden" name="${typeof from === "string" ? "file_at" : "seen"}" value="${esc(from)}"><input type="hidden" name="partner_id" value="${partnerId}"><input type="hidden" name="paypal_email" value="${esc(email)}"><input type="hidden" name="currency" value="${esc(currency)}"><input type="hidden" name="amount_cents" value="${cents}">
              <input name="paypal_ref" placeholder="Transaction id of this payment" title="The id of this one payment, not of a batch" required size="26"><button>Record payout</button></form>`
 
 /** The emails about payouts that haven't gone, with what can be done about them. */
@@ -118,6 +133,7 @@ function emailsLeft({ waiting, failed }: { waiting: number; failed: string[] }):
 }
 
 export async function payoutsPage(env: Env, flash: string): Promise<Response> {
+  const last = await lastPayout(env)
   const [results, files, emails] = await Promise.all([payableBalances(env), openFiles(env), unsentPayoutEmails(env)])
   const sent = (id: number, currency: string) => files.get(currency)?.waiting.find((w) => w.id === id)
 
@@ -139,7 +155,7 @@ export async function payoutsPage(env: Env, flash: string): Promise<Response> {
     const heldUntil = paypalHeldUntil(r.paypal_changed_at)
     if (heldUntil)
       return `<span class="state-reversed">PayPal email changed in the portal; held until ${esc(day(heldUntil))} (see their page)</span>`
-    const form = recordForm(r.id, r.paypal_email, r.currency, r.payable)
+    const form = recordForm(r.id, r.paypal_email, r.currency, r.payable, last)
     if (under) return `${form} <span class="muted">final payout, under the minimum; pay by hand</span>`
     if (files.has(r.currency) || inPaypalFile(r)) return form
     return `${form} <span class="muted">not for a file; pay by hand</span>`
@@ -268,7 +284,9 @@ export async function payout(env: Env, origin: string, field: (k: string) => str
   if (sent && (expected === null || expected <= 0)) {
     return back("/admin/payouts", "err", "Enter the amount sent, such as 30.00.")
   }
-  const result = await recordPayout(env, partnerId, currency, ref, admin, expected, sent, fileAt)
+  // Once the admin has said that it was sent, what else was paid makes no difference.
+  const seen = sent || fileAt ? null : readSeen(field("seen"))
+  const result = await recordPayout(env, partnerId, currency, ref, admin, expected, sent, fileAt, seen)
   if (result.ok) {
     const amount = money(result.amountCents, currency)
     const told =
@@ -290,6 +308,12 @@ export async function payout(env: Env, origin: string, field: (k: string) => str
     )
   }
   if (expected === null) return back("/admin/payouts", "err", result.error)
+  const later = result.later ?? []
+  if (later.some((p) => foldRef(p.ref) === foldRef(ref)))
+    return back("/admin/payouts", "msg", `The payout with reference ${ref} is already recorded.`)
+  const since = later.length
+    ? `Recorded since the page loaded: ${payoutList(later, currency)}. If that is the payment you sent, there is nothing more to record.`
+    : ""
   // The file's payment was sent, but the minimum has since been raised above it.
   const under =
     result.balanceCents === undefined &&
@@ -297,7 +321,7 @@ export async function payout(env: Env, origin: string, field: (k: string) => str
     expected < minimumPayout(currency) &&
     (await waiting())?.cents === expected
   const balance = result.balanceCents ?? (under ? expected : undefined)
-  if (balance === undefined) return back("/admin/payouts", "err", result.error)
+  if (balance === undefined) return back("/admin/payouts", "err", `${since} ${result.error}`.trim())
 
   const was = money(expected, currency)
   const hidden = {
@@ -314,14 +338,17 @@ export async function payout(env: Env, origin: string, field: (k: string) => str
 <p>${
       under
         ? `The payable balance is ${was}, as in the file, but that is below the minimum payout now.`
-        : `The payable balance was ${was} when the page loaded and is ${money(balance, currency)} now.`
+        : balance === expected
+          ? `The payable balance is a new one of ${was}: the partner has been paid since the page loaded.`
+          : `The payable balance was ${was} when the page loaded and is ${money(balance, currency)} now.`
     }
 Nothing has been recorded.</p>
+${since && `<p>${esc(since)}</p>`}
 ${
   under
     ? `<p>If ${was} has already been sent as ${esc(ref)}, record it as sent.</p>`
     : `<p>If the payment has not gone out, <a href="/admin/payouts">go back</a> and send the new amount.</p>
-<p>If ${was} has already been sent as ${esc(ref)}, record it as sent. The difference comes off the partner's next
+<p>If ${was} has already been sent as ${esc(ref)}${later.length ? ", separately from that" : ""}, record it as sent. The difference comes off the partner's next
 payout, or is added to it.</p>`
 }
 <form method="post" action="/admin/payouts">

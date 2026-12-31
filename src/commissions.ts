@@ -906,8 +906,51 @@ export async function sweep(env: Env, at = now()): Promise<number> {
 
 export type PayoutResult =
   | { ok: true; id: string; amountCents: number }
-  /** balanceCents is set when the balance isn't the one expected: what it is now. */
-  | { ok: false; error: string; balanceCents?: number }
+  /**
+   * balanceCents is set when the balance isn't the one expected: what it is now. `later` has what the
+   * partner has been paid since it was read.
+   */
+  | { ok: false; error: string; balanceCents?: number; later?: LaterPayout[] }
+
+export interface LaterPayout {
+  cents: number
+  ref: string
+}
+
+/** As SQLite's lower(), which the index on references uses: only A to Z. */
+export const foldRef = (ref: string) => ref.replace(/[A-Z]/g, (c) => c.toLowerCase())
+
+/**
+ * The last payout there is, by rowid. Read it before the balances, so that no payout is missed
+ * between the two, and give it to recordPayouts as `seen`.
+ */
+export async function lastPayout(env: Env): Promise<number> {
+  const row = await env.DB!.prepare("SELECT coalesce(MAX(rowid), 0) AS last FROM payouts").first<{ last: number }>()
+  return row!.last
+}
+
+/** lastPayout, from a form. Null if it didn't say. */
+export const readSeen = (value: string): number | null => (/^\d+$/.test(value) ? Number(value) : null)
+
+/** The payouts to these partners in a currency since then, by partner. */
+export async function paidSince(
+  env: Env,
+  seen: number | null,
+  currency: string,
+  partnerIds: number[],
+): Promise<Map<number, LaterPayout[]>> {
+  const paid = new Map<number, LaterPayout[]>()
+  if (seen === null) return paid
+  const { results } = await env
+    .DB!.prepare(
+      `SELECT partner_id AS id, amount_cents AS cents, paypal_ref AS ref FROM payouts
+       WHERE rowid > ? AND currency = ? AND partner_id IN (SELECT value FROM json_each(?)) ORDER BY rowid`,
+    )
+    .bind(seen, currency, JSON.stringify(partnerIds))
+    .all<{ id: number; cents: number; ref: string }>()
+  for (const { id, cents, ref } of results) paid.set(id, [...(paid.get(id) ?? []), { cents, ref }])
+  return paid
+}
 
 /** The plan on the two rows that record a payment differing from the balance. */
 export const PAYOUT_DIFFERENCE = "Payout difference"
@@ -1092,6 +1135,7 @@ export async function recordPayouts(
  * Records one payment, as recordPayouts does, and says why if it can't. `expectedCents` is the
  * balance the admin saw. `sent` says the money has gone. `fileAt` marks it as the partner's payment
  * in the PayPal file made then.
+ * `seen` is as in recordPayouts.
  */
 export async function recordPayout(
   env: Env,
@@ -1102,12 +1146,14 @@ export async function recordPayout(
   expectedCents: number | null = null,
   sent = false,
   fileAt: string | null = null,
+  seen: number | null = null,
 ): Promise<PayoutResult> {
   const recorded = await recordPayouts(env, [{ partnerId, cents: expectedCents, ref: paypalRef }], {
     currency,
     createdBy,
     sent,
     fileAt,
+    seen,
   })
   if (recorded === "used")
     return { ok: false, error: `A payout with PayPal reference ${paypalRef} is already recorded.` }
@@ -1128,11 +1174,13 @@ export async function recordPayout(
       }
     }
   }
+  const later = (await paidSince(env, seen, currency, [partnerId])).get(partnerId)
   if (!sent && !fileAt && (await waitingCents(env, partnerId, currency)) !== null) {
     return {
       ok: false,
       error:
         "This partner has a payment in the open PayPal file, which would pay them again. If that is the payment you sent, record it from its row on the Payouts page. If you have paid them separately, record it on the partner's page.",
+      ...(later && { later }),
     }
   }
   if (sent) return { ok: false, error: "There is no amount to record, or the partner has no sales in that currency." }
@@ -1148,6 +1196,7 @@ export async function recordPayout(
     ok: false,
     error:
       "The payable balance changed since the page loaded, or is below the minimum payout. Reload and check before recording. If you have already sent the money, record it on the partner's page.",
-    ...(balanceCents !== expectedCents && { balanceCents }),
+    ...((balanceCents !== expectedCents || later) && { balanceCents }),
+    ...(later && { later }),
   }
 }

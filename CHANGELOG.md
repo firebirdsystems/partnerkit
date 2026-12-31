@@ -30,6 +30,10 @@ the template's `npm run deploy` applies it before the new code goes up.
   counted in the portal, the feed and results by campaign, when what was left of
   its commission rounded to nothing. Now only a sale whose whole payment was
   refunded or disputed is left out. No amounts owed change.
+- Fixed: "Record payout" on the Payouts page could take a new balance for the one
+  you had paid, if someone else recorded that payment first and the same amount
+  came due again. It now records nothing, and shows what was recorded since the
+  page loaded.
 - Fixed: the currency box under "Record a payment already sent", on a partner's
   page in the admin, had no label for screen readers.
 

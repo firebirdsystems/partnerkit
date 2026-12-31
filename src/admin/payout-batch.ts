@@ -1,6 +1,14 @@
 /** Recording several payments at once: choose them, review them, then record them all or none. */
 
-import { type Recorded, recordPayouts } from "../commissions"
+import {
+  type LaterPayout,
+  type Recorded,
+  foldRef,
+  lastPayout,
+  paidSince,
+  readSeen,
+  recordPayouts,
+} from "../commissions"
 import { canSend } from "../email"
 import type { Env, ExecutionContext } from "../env"
 import { back, day, esc, money, table } from "../html"
@@ -9,7 +17,7 @@ import { PAYPAL_FILE_ROWS, openFiles } from "../paypal-file"
 import { sendPayoutEmails, unsentPayoutEmails } from "../payout-emails"
 import { render } from "./layout"
 import type { Field } from "./partner-actions"
-import { type PayableRow, payableBalances, paysOut } from "./payouts"
+import { type PayableRow, payableBalances, payoutList, paysOut } from "./payouts"
 
 export const BATCH_PATH = "/admin/payouts/batch"
 const REF_MAX = 100
@@ -56,10 +64,9 @@ interface Listing {
 
 /** The payments left in the file, or the balances that aren't in one. Null if the file is gone. */
 async function listingFor(env: Env, draft: Draft): Promise<Listing | null> {
-  // Read first, so that no payout is missed between the two.
-  const row = await env.DB!.prepare("SELECT coalesce(MAX(rowid), 0) AS last FROM payouts").first<{ last: number }>()
+  const last = await lastPayout(env)
   const choices = await choicesFor(env, draft)
-  return choices && { choices, last: row!.last }
+  return choices && { choices, last }
 }
 
 async function choicesFor(env: Env, { currency, fileAt }: Draft): Promise<Choice[] | null> {
@@ -107,7 +114,7 @@ function readDraft(field: Field): Draft {
     currency: field("currency").toLowerCase(),
     fileAt,
     paypal: !!fileAt || field("paid_with") !== "other",
-    seen: /^\d+$/.test(field("seen")) ? Number(field("seen")) : null,
+    seen: readSeen(field("seen")),
     batch: field("batch"),
     ref: field("ref"),
     picks,
@@ -117,9 +124,6 @@ function readDraft(field: Field): Draft {
 
 /** Each payment has a reference of its own, so the batch's has the partner added. */
 const refFor = (draft: Draft, id: number) => draft.refs.get(id) ?? (draft.ref && `${draft.ref}/partner-${id}`)
-
-/** As SQLite's lower(), which the index on references uses: only A to Z. */
-const fold = (ref: string) => ref.replace(/[A-Z]/g, (c) => c.toLowerCase())
 
 const IN_FILE = "is in the open PayPal file now"
 
@@ -138,21 +142,6 @@ async function whyGone(env: Env, draft: Draft): Promise<(id: number) => string> 
   }
 }
 
-/** The payouts recorded for those ticked since the balances were listed. */
-async function paidSince(env: Env, { seen, currency, picks }: Draft) {
-  const paid = new Map<number, { cents: number; ref: string }[]>()
-  if (seen === null) return paid
-  const { results } = await env
-    .DB!.prepare(
-      `SELECT partner_id AS id, amount_cents AS cents, paypal_ref AS ref FROM payouts
-       WHERE rowid > ? AND currency = ? AND partner_id IN (SELECT value FROM json_each(?)) ORDER BY rowid`,
-    )
-    .bind(seen, currency, JSON.stringify([...picks.keys()]))
-    .all<{ id: number; cents: number; ref: string }>()
-  for (const { id, cents, ref } of results) paid.set(id, [...(paid.get(id) ?? []), { cents, ref }])
-  return paid
-}
-
 /**
  * What to say of each ticked balance that isn't the one that was ticked. A balance of the same amount
  * is another one if the partner has been paid since.
@@ -160,7 +149,7 @@ async function paidSince(env: Env, { seen, currency, picks }: Draft) {
 async function changes(env: Env, draft: Draft, choices: Choice[]): Promise<Map<number, string>> {
   const { currency, fileAt, picks } = draft
   const byId = new Map(choices.map((c) => [c.id, c]))
-  const paid = fileAt ? new Map<number, never[]>() : await paidSince(env, draft)
+  const paid = fileAt ? new Map<number, LaterPayout[]>() : await paidSince(env, draft.seen, currency, [...picks.keys()])
   const changed = [...picks].filter(([id, cents]) => byId.get(id)?.cents !== cents || paid.has(id)).map(([id]) => id)
   if (!changed.length) return new Map()
   const [why, { results }] = await Promise.all([
@@ -182,11 +171,7 @@ async function changes(env: Env, draft: Draft, choices: Choice[]): Promise<Map<n
         : now === ticked
           ? `${name}'s balance is a new one of ${was}.`
           : `${name}'s balance is ${money(now, currency)} now, not ${was}.`,
-      ...(since.length
-        ? [
-            `Recorded since you opened the page: ${since.map((p) => `${money(p.cents, currency)} as ${p.ref}`).join(", ")}.`,
-          ]
-        : []),
+      ...(since.length ? [`Recorded since you opened the page: ${payoutList(since, currency)}.`] : []),
       ...(now === ticked
         ? ["Tick it again only if you have sent this as well."]
         : since.some((p) => p.cents === ticked)
@@ -215,9 +200,9 @@ async function problems(env: Env, draft: Draft, choices: Choice[], changed: Map<
     if (!ref) unnamed++
     else if (ref.length > REF_MAX) found.push(`The reference for ${c.name} is too long.`)
     else {
-      const other = refs.get(fold(ref))
+      const other = refs.get(foldRef(ref))
       if (other !== undefined) found.push(`${other} and ${c.name} have the same reference, ${ref}.`)
-      refs.set(fold(ref), c.name)
+      refs.set(foldRef(ref), c.name)
     }
   }
   // Likely a payment that was made, and not ticked by mistake.
