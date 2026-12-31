@@ -12,7 +12,15 @@
     // The starter template imports the package by name, as an install would.
     "paths": { "partnerkit": ["./src/index.ts"], "partnerkit/site": ["./src/site.ts"] }
   },
-  "include": ["src/**/*.ts", "tests/**/*.ts", "template/**/*.ts", "examples/**/*.ts", "program.config.ts", "worker.ts"],
+  "include": [
+    "src/**/*.ts",
+    "tests/**/*.ts",
+    "template/**/*.ts",
+    "examples/**/*.ts",
+    "program.config.ts",
+    "worker.ts",
+    "playwright.config.ts"
+  ],
   // Typed against the Workers runtime instead: tests/integration/tsconfig.json.
   "exclude": ["tests/integration"]
 }

@@ -5,9 +5,19 @@ export default defineConfig({
   test: {
     setupFiles: ["tests/setup.ts"],
     // Stryker sandboxes hold stale copies of the tests. The integration suite
-    // runs in workerd (vitest.integration.config.ts), and the live checks
-    // only on request (vitest.live.config.ts).
-    exclude: ["**/node_modules/**", ".stryker-tmp*/**", "reports/**", "tests/integration/**", "tests/live/**"],
+    // runs in workerd (vitest.integration.config.ts), the install test on its
+    // own (vitest.install.config.ts), the browser tests in Playwright
+    // (playwright.config.ts), and the live checks only on request
+    // (vitest.live.config.ts).
+    exclude: [
+      "**/node_modules/**",
+      ".stryker-tmp*/**",
+      "reports/**",
+      "tests/integration/**",
+      "tests/install/**",
+      "tests/browser/**",
+      "tests/live/**",
+    ],
   },
   resolve: {
     alias: {

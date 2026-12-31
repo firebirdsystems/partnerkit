@@ -317,7 +317,7 @@ Any difference from the payable balance carries over to the next payout.</p>
 <form class="inline" method="post" action="/admin/payouts">
   <input type="hidden" name="partner_id" value="${p.id}"><input type="hidden" name="sent" value="1">
   <input name="amount" placeholder="Amount sent" required size="10" inputmode="decimal">
-  <select name="currency">${currencies.map((c) => `<option value="${esc(c.currency)}">${esc(c.currency.toUpperCase())}</option>`).join("")}</select>
+  <select name="currency" aria-label="Currency">${currencies.map((c) => `<option value="${esc(c.currency)}">${esc(c.currency.toUpperCase())}</option>`).join("")}</select>
   <input name="paypal_ref" placeholder="Transaction id of this payment" required size="26">
   <button class="secondary">Record as sent</button></form>`
     : ""

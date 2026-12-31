@@ -11,6 +11,8 @@ You need Node 22 or later.
 npm install
 npm test                  # unit tests, on Node with an in-memory SQLite
 npm run test:integration  # the Worker in the real Workers runtime
+npm run test:browser      # the pages, in Chromium: npx playwright install chromium
+npm run test:install      # the template, installed from the packed package
 npm run typecheck
 npm run lint
 npm run format            # Prettier; CI checks it
@@ -32,7 +34,7 @@ so CI runs them weekly.
 | `spec/`     | The feed and the public documents, with JSON Schemas                                |
 | `template/` | The starter a new install copies                                                    |
 | `examples/` | Usage examples, type-checked in CI                                                  |
-| `tests/`    | Unit tests, `tests/integration/` for the Workers runtime                            |
+| `tests/`    | Unit tests, and a folder each for `integration/`, `browser/` and `install/`         |
 
 The root `worker.ts`, `program.config.ts` and `wrangler.jsonc` are a made-up
 deployment for the tests and local development. They are not published.
@@ -42,6 +44,9 @@ deployment for the tests and local development. They are not published.
 - **Never edit a released file in `schema/`.** Installs record each file as
   applied and do not run it again. Change the schema by adding the next
   numbered file, and add its hash to `tests/schema.test.ts`.
+- **Once a release that adds a schema file is tagged,** run
+  `node scripts/capture-old-installs.mjs v<version>`. It keeps a database that
+  release would leave, and `tests/upgrade.test.ts` upgrades it from then on.
 - **The feed's `v1` responses are fixed.** No field is added, changed or
   removed. A change is a new version under `/feed/v2/`.
 - **No customer details** in the portal, the feed or logs.

@@ -8,6 +8,11 @@ include breaking changes; each one is called out here.
 A release that changes the database adds a file to `schema/`. Deploying with
 the template's `npm run deploy` applies it before the new code goes up.
 
+## Unreleased
+
+- Fixed: the currency box under "Record a payment already sent", on a partner's
+  page in the admin, had no label for screen readers.
+
 ## 0.8.0
 
 - **Turnstile on the application form.** Set `TURNSTILE_SECRET` and every

@@ -1,0 +1,489 @@
+{
+ "version": "0.4.0",
+ "schema": [
+  "0001_init.sql",
+  "0002_grants.sql",
+  "0003_promotion_codes.sql",
+  "0004_owner_summary.sql",
+  "0005_test_referrals.sql",
+  "0006_paypal_files.sql"
+ ],
+ "tables": {
+  "charges": [
+   {
+    "id": "ch_pi_refunded",
+    "payment_intent": "pi_refunded",
+    "amount": 5000,
+    "amount_refunded": 5000,
+    "refunded_at": 1781049600,
+    "refund_asked_at": null,
+    "updated_at": "2026-12-31T15:52:16.409Z"
+   },
+   {
+    "id": "ch_pi_paid",
+    "payment_intent": "pi_paid",
+    "amount": 30000,
+    "amount_refunded": 15000,
+    "refunded_at": 1788393600,
+    "refund_asked_at": null,
+    "updated_at": "2026-12-31T15:52:16.412Z"
+   },
+   {
+    "id": "ch_pi_disputed",
+    "payment_intent": "pi_disputed",
+    "amount": null,
+    "amount_refunded": 0,
+    "refunded_at": null,
+    "refund_asked_at": null,
+    "updated_at": "2026-12-31T15:52:16.416Z"
+   }
+  ],
+  "codes": [
+   {
+    "code": "sarahold",
+    "partner_id": 1,
+    "created_at": "2026-05-01T09:00:00.000Z",
+    "disabled_at": "2026-05-02T09:00:00.000Z"
+   },
+   {
+    "code": "sarah",
+    "partner_id": 1,
+    "created_at": "2026-05-02T09:00:00.000Z",
+    "disabled_at": null
+   },
+   {
+    "code": "tomtom",
+    "partner_id": 2,
+    "created_at": "2026-05-01T09:00:00.000Z",
+    "disabled_at": null
+   }
+  ],
+  "commissions": [
+   {
+    "id": "in_1",
+    "public_id": "3910ede6d172cb8a",
+    "parent_id": null,
+    "product": "cadence",
+    "partner_id": 1,
+    "code": "sarah",
+    "plan": "Team, monthly",
+    "customer_ref": "cus_ann",
+    "charge_id": null,
+    "payment_intent": "pi_in_1",
+    "charged_cents": 1,
+    "basis_cents": 1000,
+    "rate_bps": 2000,
+    "currency": "usd",
+    "earned_cents": 200,
+    "amount_cents": 200,
+    "paid_at": "2026-06-01T00:00:00.000Z",
+    "window_at": "2026-06-01T00:00:00.000Z",
+    "window_months": 12,
+    "payable_at": "2026-07-31T00:00:00.000Z",
+    "state": "paid",
+    "reversed_reason": null,
+    "payout_id": "po_b6876fc83cfc44a385f1d9867a1a98fe",
+    "created_at": "2026-12-31T15:52:16.406Z",
+    "updated_at": "2026-12-31T15:52:16.410Z",
+    "promotion_code": null
+   },
+   {
+    "id": "pi_paid",
+    "public_id": "9045b2cec1f35bd7",
+    "parent_id": null,
+    "product": "harbor",
+    "partner_id": 1,
+    "code": "sarah",
+    "plan": "Purchase",
+    "customer_ref": "cus_pi_paid",
+    "charge_id": null,
+    "payment_intent": "pi_paid",
+    "charged_cents": 30000,
+    "basis_cents": 30000,
+    "rate_bps": 3000,
+    "currency": "usd",
+    "earned_cents": 9000,
+    "amount_cents": 9000,
+    "paid_at": "2026-06-02T00:00:00.000Z",
+    "window_at": "2026-06-02T00:00:00.000Z",
+    "window_months": null,
+    "payable_at": "2026-08-01T00:00:00.000Z",
+    "state": "paid",
+    "reversed_reason": null,
+    "payout_id": "po_b6876fc83cfc44a385f1d9867a1a98fe",
+    "created_at": "2026-12-31T15:52:16.407Z",
+    "updated_at": "2026-12-31T15:52:16.410Z",
+    "promotion_code": null
+   },
+   {
+    "id": "pi_refunded",
+    "public_id": "1175ae0b153aff1f",
+    "parent_id": null,
+    "product": "harbor",
+    "partner_id": 1,
+    "code": "sarah",
+    "plan": "Purchase",
+    "customer_ref": "cus_pi_refunded",
+    "charge_id": null,
+    "payment_intent": "pi_refunded",
+    "charged_cents": 5000,
+    "basis_cents": 5000,
+    "rate_bps": 3000,
+    "currency": "usd",
+    "earned_cents": 1500,
+    "amount_cents": 0,
+    "paid_at": "2026-06-03T00:00:00.000Z",
+    "window_at": "2026-06-03T00:00:00.000Z",
+    "window_months": null,
+    "payable_at": "2026-08-02T00:00:00.000Z",
+    "state": "reversed",
+    "reversed_reason": "refund",
+    "payout_id": null,
+    "created_at": "2026-12-31T15:52:16.408Z",
+    "updated_at": "2026-12-31T15:52:16.409Z",
+    "promotion_code": null
+   },
+   {
+    "id": "pi_payable",
+    "public_id": "5aea651b17b5a8f0",
+    "parent_id": null,
+    "product": "harbor",
+    "partner_id": 1,
+    "code": "sarah",
+    "plan": "Purchase",
+    "customer_ref": "cus_pi_payable",
+    "charge_id": null,
+    "payment_intent": "pi_payable",
+    "charged_cents": 30000,
+    "basis_cents": 30000,
+    "rate_bps": 3000,
+    "currency": "usd",
+    "earned_cents": 9000,
+    "amount_cents": 9000,
+    "paid_at": "2026-06-20T00:00:00.000Z",
+    "window_at": "2026-06-20T00:00:00.000Z",
+    "window_months": null,
+    "payable_at": "2026-08-19T00:00:00.000Z",
+    "state": "payable",
+    "reversed_reason": null,
+    "payout_id": null,
+    "created_at": "2026-12-31T15:52:16.410Z",
+    "updated_at": "2026-09-02T00:00:00.000Z",
+    "promotion_code": null
+   },
+   {
+    "id": "pi_tom",
+    "public_id": "0246499d80478512",
+    "parent_id": null,
+    "product": "harbor",
+    "partner_id": 2,
+    "code": "tomtom",
+    "plan": "Purchase",
+    "customer_ref": "cus_pi_tom",
+    "charge_id": null,
+    "payment_intent": "pi_tom",
+    "charged_cents": 10000,
+    "basis_cents": 10000,
+    "rate_bps": 4000,
+    "currency": "eur",
+    "earned_cents": 4000,
+    "amount_cents": 4000,
+    "paid_at": "2026-06-21T00:00:00.000Z",
+    "window_at": "2026-06-21T00:00:00.000Z",
+    "window_months": null,
+    "payable_at": "2026-08-20T00:00:00.000Z",
+    "state": "payable",
+    "reversed_reason": null,
+    "payout_id": null,
+    "created_at": "2026-12-31T15:52:16.411Z",
+    "updated_at": "2026-09-02T00:00:00.000Z",
+    "promotion_code": null
+   },
+   {
+    "id": "pi_paid:adj:1",
+    "public_id": "005e9adcea14fb29",
+    "parent_id": "pi_paid",
+    "product": "harbor",
+    "partner_id": 1,
+    "code": "sarah",
+    "plan": "Refund",
+    "customer_ref": "cus_pi_paid",
+    "charge_id": null,
+    "payment_intent": "pi_paid",
+    "charged_cents": null,
+    "basis_cents": 0,
+    "rate_bps": 3000,
+    "currency": "usd",
+    "earned_cents": -4500,
+    "amount_cents": -4500,
+    "paid_at": "2026-12-31T15:52:16.412Z",
+    "window_at": "2026-06-02T00:00:00.000Z",
+    "window_months": null,
+    "payable_at": "2026-12-31T15:52:16.412Z",
+    "state": "payable",
+    "reversed_reason": null,
+    "payout_id": null,
+    "created_at": "2026-12-31T15:52:16.412Z",
+    "updated_at": "2026-12-31T15:52:16.412Z",
+    "promotion_code": null
+   },
+   {
+    "id": "pi_held",
+    "public_id": "42fc8f7f0a8fce74",
+    "parent_id": null,
+    "product": "harbor",
+    "partner_id": 1,
+    "code": "sarah",
+    "plan": "Purchase",
+    "customer_ref": "cus_pi_held",
+    "charge_id": null,
+    "payment_intent": "pi_held",
+    "charged_cents": 10000,
+    "basis_cents": 10000,
+    "rate_bps": 3000,
+    "currency": "usd",
+    "earned_cents": 3000,
+    "amount_cents": 3000,
+    "paid_at": "2026-08-20T00:00:00.000Z",
+    "window_at": "2026-08-20T00:00:00.000Z",
+    "window_months": null,
+    "payable_at": "2026-10-19T00:00:00.000Z",
+    "state": "held",
+    "reversed_reason": null,
+    "payout_id": null,
+    "created_at": "2026-12-31T15:52:16.413Z",
+    "updated_at": "2026-12-31T15:52:16.413Z",
+    "promotion_code": null
+   },
+   {
+    "id": "pi_disputed",
+    "public_id": "327d13be6a8f6062",
+    "parent_id": null,
+    "product": "harbor",
+    "partner_id": 2,
+    "code": "tomtom",
+    "plan": "Purchase",
+    "customer_ref": "cus_pi_disputed",
+    "charge_id": null,
+    "payment_intent": "pi_disputed",
+    "charged_cents": 7000,
+    "basis_cents": 7000,
+    "rate_bps": 4000,
+    "currency": "usd",
+    "earned_cents": 2800,
+    "amount_cents": 0,
+    "paid_at": "2026-08-21T00:00:00.000Z",
+    "window_at": "2026-08-21T00:00:00.000Z",
+    "window_months": null,
+    "payable_at": "2026-10-20T00:00:00.000Z",
+    "state": "reversed",
+    "reversed_reason": "dispute",
+    "payout_id": null,
+    "created_at": "2026-12-31T15:52:16.415Z",
+    "updated_at": "2026-12-31T15:52:16.416Z",
+    "promotion_code": null
+   }
+  ],
+  "disputes": [
+   {
+    "id": "dp_pi_disputed",
+    "charge_id": "ch_pi_disputed",
+    "amount": 7000,
+    "status": "needs_response",
+    "status_at": 1787616000
+   }
+  ],
+  "events": [
+   {
+    "account": "cadence",
+    "id": "evt_in_1",
+    "type": "invoice.paid",
+    "handled_at": "2026-12-31T15:52:16.407Z"
+   },
+   {
+    "account": "harbor",
+    "id": "evt_pi_paid",
+    "type": "checkout.session.completed",
+    "handled_at": "2026-12-31T15:52:16.408Z"
+   },
+   {
+    "account": "harbor",
+    "id": "evt_pi_refunded",
+    "type": "checkout.session.completed",
+    "handled_at": "2026-12-31T15:52:16.409Z"
+   },
+   {
+    "account": "harbor",
+    "id": "evt_refund_pi_refunded_5000",
+    "type": "charge.refunded",
+    "handled_at": "2026-12-31T15:52:16.410Z"
+   },
+   {
+    "account": "harbor",
+    "id": "evt_pi_payable",
+    "type": "checkout.session.completed",
+    "handled_at": "2026-12-31T15:52:16.411Z"
+   },
+   {
+    "account": "harbor",
+    "id": "evt_pi_tom",
+    "type": "checkout.session.completed",
+    "handled_at": "2026-12-31T15:52:16.412Z"
+   },
+   {
+    "account": "harbor",
+    "id": "evt_refund_pi_paid_15000",
+    "type": "charge.refunded",
+    "handled_at": "2026-12-31T15:52:16.413Z"
+   },
+   {
+    "account": "harbor",
+    "id": "evt_pi_held",
+    "type": "checkout.session.completed",
+    "handled_at": "2026-12-31T15:52:16.414Z"
+   },
+   {
+    "account": "harbor",
+    "id": "evt_pi_disputed",
+    "type": "checkout.session.completed",
+    "handled_at": "2026-12-31T15:52:16.415Z"
+   },
+   {
+    "account": "harbor",
+    "id": "evt_dispute_pi_disputed",
+    "type": "charge.dispute.created",
+    "handled_at": "2026-12-31T15:52:16.417Z"
+   }
+  ],
+  "feed_tokens": [
+   {
+    "token_hash": "f1",
+    "partner_id": 1,
+    "created_at": "2026-05-01T09:00:00.000Z",
+    "last_used_at": null,
+    "revoked_at": null,
+    "label": "Dashboard"
+   }
+  ],
+  "grants": [
+   {
+    "id_hash": "g1",
+    "partner_id": 1,
+    "site": "https://partnerkit.net",
+    "approved_at": "2026-05-01T09:00:00.000Z",
+    "last_used_at": null
+   }
+  ],
+  "heartbeats": [
+   {
+    "name": "webhook:cadence",
+    "day": "2026-12-31"
+   },
+   {
+    "name": "webhook:harbor",
+    "day": "2026-12-31"
+   }
+  ],
+  "partner_rates": [
+   {
+    "partner_id": 2,
+    "product": "harbor",
+    "rate_bps": 4000,
+    "set_at": "2026-05-01T09:00:00.000Z"
+   }
+  ],
+  "partners": [
+   {
+    "id": 1,
+    "name": "Sarah",
+    "email": "sarah@example.com",
+    "paypal_email": "sarah.pay@example.com",
+    "paypal_changed_at": null,
+    "paypal_previous_email": null,
+    "status": "active",
+    "notes": "Newsletter",
+    "created_at": "2026-05-01T09:00:00.000Z",
+    "approved_at": "2026-05-01T09:00:00.000Z",
+    "requested_code": "sarah"
+   },
+   {
+    "id": 2,
+    "name": "Tom",
+    "email": "tom@example.com",
+    "paypal_email": null,
+    "paypal_changed_at": null,
+    "paypal_previous_email": null,
+    "status": "active",
+    "notes": null,
+    "created_at": "2026-05-01T09:00:00.000Z",
+    "approved_at": "2026-05-01T09:00:00.000Z",
+    "requested_code": null
+   },
+   {
+    "id": 3,
+    "name": "Ana",
+    "email": "ana@example.com",
+    "paypal_email": null,
+    "paypal_changed_at": null,
+    "paypal_previous_email": null,
+    "status": "pending",
+    "notes": "A podcast",
+    "created_at": "2026-05-01T09:00:00.000Z",
+    "approved_at": null,
+    "requested_code": "anas"
+   }
+  ],
+  "payouts": [
+   {
+    "id": "po_b6876fc83cfc44a385f1d9867a1a98fe",
+    "partner_id": 1,
+    "amount_cents": 9200,
+    "currency": "usd",
+    "paypal_ref": "PAYPAL-1",
+    "paid_at": "2026-12-31T15:52:16.410Z",
+    "created_by": "owner@works.example"
+   }
+  ],
+  "paypal_file_rows": [
+   {
+    "currency": "usd",
+    "partner_id": 1,
+    "paypal_email": "sarah.pay@example.com",
+    "amount_cents": 4500,
+    "made_at": "2026-09-05T09:00:00.000Z",
+    "payout_id": null
+   }
+  ],
+  "promotion_credits": [
+   {
+    "product": "cadence",
+    "subscription": "sub_cus_promo",
+    "code": "sarah",
+    "promotion_code": "SARAH20"
+   }
+  ],
+  "sessions": [
+   {
+    "token_hash": "d64b93c9f1b60eb338e5cb415d6a36bd920edd0e9b36f7ea5c730d0e10ff147f",
+    "partner_id": 1,
+    "created_at": "2026-05-01T09:00:00.000Z",
+    "expires_at": "2099-01-01T00:00:00.000Z"
+   }
+  ],
+  "settings": [
+   {
+    "name": "origin",
+    "value": "https://partners.works.example"
+   }
+  ],
+  "unrecorded": [
+   {
+    "sale": "pi_typo",
+    "product": "harbor",
+    "reason": "unknown_code",
+    "code": "sarha",
+    "seen_at": "2026-05-01T09:00:00.000Z"
+   }
+  ]
+ }
+}

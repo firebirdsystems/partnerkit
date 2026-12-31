@@ -16,7 +16,7 @@ function toSqlValue(value: unknown): SQLInputValue {
   return value as SQLInputValue
 }
 
-export function createD1(): D1Database & { raw: DatabaseSync } {
+function currentSchema(): DatabaseSync {
   const raw = new DatabaseSync(":memory:")
   raw.exec("PRAGMA foreign_keys = ON")
   for (const file of readdirSync(MIGRATIONS)
@@ -24,6 +24,11 @@ export function createD1(): D1Database & { raw: DatabaseSync } {
     .sort()) {
     raw.exec(readFileSync(path.join(MIGRATIONS, file), "utf8"))
   }
+  return raw
+}
+
+/** An empty database with the current schema, or the one given. */
+export function createD1(raw = currentSchema()): D1Database & { raw: DatabaseSync } {
   let batchFailed = false
 
   function statement(sql: string, params: SQLInputValue[] = []): D1PreparedStatement {
