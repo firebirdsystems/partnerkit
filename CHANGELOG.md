@@ -15,6 +15,17 @@ the template's `npm run deploy` applies it before the new code goes up.
   by product or by both, with totals for each currency and a CSV of each view.
   Results by campaign are still there, under "Group by". The address is the same.
   See [Results](docs/payouts.md#results).
+- **Record several payouts at once.** From the Payouts page, tick the partners you
+  have paid, by PayPal or any other way, give the batch a reference, review it and
+  record them all. The payments of a PayPal file can be recorded together too.
+  Adds two tables, in `schema/0010_payout_batches.sql`.
+  See [Recording several at once](docs/payouts.md#recording-several-at-once).
+- **`emailsPerRun`** sets how many partners are emailed at a time, about payouts
+  recorded together or for an email you write to them all. It was always 20, and
+  still is unless you set it. See
+  [Sending more at a time](docs/agreement.md#sending-more-at-a-time).
+- The portal's Payouts page says "Reference", not "PayPal reference", as a payment
+  may not have gone through PayPal. The CSV's columns are the same.
 - Fixed: a small sale refunded in part could drop out of the sales and customers
   counted in the portal, the feed and results by campaign, when what was left of
   its commission rounded to nothing. Now only a sale whose whole payment was

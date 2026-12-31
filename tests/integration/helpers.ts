@@ -38,6 +38,8 @@ export async function resetDb() {
     "refund_failures",
     "charges",
     "paypal_file_rows",
+    "payout_emails",
+    "payout_batches",
     "commissions",
     "payouts",
     "clicks",

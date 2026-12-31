@@ -6,12 +6,14 @@ import type { Env, ExecutionContext } from "../env"
 import { back, banner } from "../html"
 import { json, readForm } from "../http"
 import { forgetFile } from "../paypal-file"
+import { dropPayoutEmails, retryPayoutEmails } from "../payout-emails"
 import { type Route, route } from "../routes"
 import { rememberOrigin } from "../summary"
 import { render } from "./layout"
 import { NOTICE_PATH, continueNotice, noticeAction, noticePage, noticesPage } from "./notices"
 import { type Field, PARTNER_ACTIONS, type PartnerAction, addPartner, partnerAction } from "./partner-actions"
 import { overview, partnerPage } from "./partners"
+import { BATCH_FORM_BYTES, BATCH_PATH, batchAction, batchPage, sendEmails } from "./payout-batch"
 import { makePaypalFile, payout, payoutsPage, paypalFile } from "./payouts"
 import { reversedPage, unrecordedPage, yearCsv, yearPage } from "./reports"
 import { resultsCsv, resultsPage } from "./results"
@@ -29,6 +31,7 @@ const PAGES: Route<PageRequest>[] = [
   ["/admin", ({ env, flash }) => overview(env, flash)],
   [/^\/admin\/partners\/(\d+)$/, ({ env, flash }, id) => partnerPage(env, flash, Number(id))],
   ["/admin/payouts", ({ env, flash }) => payoutsPage(env, flash)],
+  [BATCH_PATH, ({ env, query }) => batchPage(env, query)],
   ["/admin/payouts.csv", ({ env, query }) => paypalFile(env, query.get("currency"), query.get("at"))],
   ["/admin/campaigns", ({ env, query }) => resultsPage(env, query)],
   ["/admin/campaigns.csv", ({ env, query }) => resultsCsv(env, query)],
@@ -68,6 +71,18 @@ const FORMS: Route<FormRequest>[] = [
   ["/admin/partners", ({ env, origin, field }) => addPartner(env, origin, field)],
   ...PARTNER_ACTIONS.map(partnerRoute),
   ["/admin/payouts", ({ env, origin, admin, field }) => payout(env, origin, field, admin)],
+  [BATCH_PATH, ({ env, ctx, admin, field }) => batchAction(env, ctx, admin, field)],
+  [
+    "/admin/payouts/emails",
+    async ({ env, ctx, field }) => {
+      if (field("step") === "drop") {
+        await dropPayoutEmails(env)
+        return back("/admin/payouts", "msg", "Those emails won't be sent.")
+      }
+      if (field("step") === "retry") await retryPayoutEmails(env)
+      return sendEmails(env, ctx, "Done.")
+    },
+  ],
   ["/admin/payouts/file", ({ env, field }) => makePaypalFile(env, field("currency"))],
   [
     "/admin/payouts/forget",
@@ -98,7 +113,7 @@ export async function handleAdmin(req: Request, env: Env, ctx: ExecutionContext)
   }
   if (req.method === "POST") {
     // The Access cookie is sent with a form posted from another site, so require this origin.
-    const field = await readForm(req, [url.origin])
+    const field = await readForm(req, [url.origin], path === BATCH_PATH ? BATCH_FORM_BYTES : undefined)
     if (field instanceof Response) return field
     return route(FORMS, path, { env, ctx, origin: url.origin, admin, field })
   }

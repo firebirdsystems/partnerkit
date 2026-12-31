@@ -20,6 +20,7 @@ const RELEASED: Record<string, string> = {
   "0007_campaigns.sql": "984e7a2ffdff9eb35494a97b4980e1d56738dbd1fa1fefa8c76893eb07a252bf",
   "0008_terms.sql": "f0a28f032089166ae50c2b9f78ad2ee8b2839b60ee362f8346c6b666de7bd521",
   "0009_agreements_and_notices.sql": "c34806b5711810aa25c0c3791a9e065064de9cd15f977ac10e50284226adb6c0",
+  "0010_payout_batches.sql": "f47e751a39e378e14abcd8a21ab2893319e4f441b26c7c1264ba089870f16447",
 }
 const DIR = path.resolve(import.meta.dirname, "../schema")
 const names = () =>

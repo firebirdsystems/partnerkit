@@ -3,9 +3,10 @@
  * a random order, with sweeps and payouts in between: the ledger must come out the same.
  */
 import { expect, it } from "vitest"
-import { recordPayout, recordRefundFailure, recordSale, sweep, updateCharge } from "../src/commissions"
+import { recordPayout, recordPayouts, recordRefundFailure, recordSale, sweep, updateCharge } from "../src/commissions"
 import type { Env } from "../src/env"
 import { stood } from "../src/partner-data"
+import { insertCommission } from "./helpers/fixtures"
 import { sale, setupLedger, sub, at, T0 } from "./helpers/commissions-harness"
 import { createD1 } from "./helpers/d1"
 import { addPartner, allRows } from "./helpers/ledger"
@@ -185,5 +186,58 @@ it("shares invoices out over the payments that paid them, in currencies of any s
     }
     expect(net(db), JSON.stringify({ run, currency, invoices, charges, rows: allRows(db) })).toBe(expected)
     db.raw.close()
+  }
+}, 30_000)
+
+it("records payments together as it would one at a time", async () => {
+  const { below } = random(17)
+  for (let run = 0; run < 80; run++) {
+    const sent = !!below(2)
+    const together = createD1()
+    const single = createD1()
+    const payments: { partnerId: number; cents: number; ref: string }[] = []
+    for (let p = 0; p < 1 + below(5); p++) {
+      let balance = 0
+      for (const db of [together, single]) addPartner(db, `code${p}`, `p${p}@example.com`)
+      const ids = Array.from({ length: 1 + below(4) }, (_, i) => `pi_${p}_${i}`)
+      for (const [i, id] of ids.entries()) {
+        const row = {
+          id,
+          partner_id: p + 1,
+          amount_cents: 2500 + below(9000),
+          state: below(4) ? "payable" : "held",
+          currency: below(5) ? "usd" : "eur",
+          paid_at: at(T0, below(3)),
+          created_at: T0,
+        }
+        if (i === 0) Object.assign(row, { state: "payable", currency: "usd" })
+        if (row.state === "payable" && row.currency === "usd") balance += row.amount_cents
+        for (const db of [together, single]) insertCommission(db, row)
+      }
+      payments.push({ partnerId: p + 1, cents: balance + (sent ? below(3) * 700 - 700 : 0), ref: `R${p}` })
+    }
+    const made = await recordPayouts({ DB: together }, payments, { currency: "usd", createdBy: "a@x", sent })
+    expect(made).toHaveLength(payments.length)
+    for (const p of payments)
+      expect(await recordPayout({ DB: single }, p.partnerId, "usd", p.ref, "a@x", p.cents, sent)).toMatchObject({
+        ok: true,
+      })
+    const rows = (db: typeof single) =>
+      db.raw
+        .prepare(
+          `SELECT c.id, c.parent_id, c.partner_id, c.plan, c.currency, c.amount_cents, c.earned_cents, c.state, p.paypal_ref, p.amount_cents AS paid
+           FROM commissions c LEFT JOIN payouts p ON p.id = c.payout_id ORDER BY c.id`,
+        )
+        .all()
+    expect(rows(together), `run ${run}`).toEqual(rows(single))
+    // Each payout's rows add up to it.
+    expect(
+      together.raw
+        .prepare(
+          `SELECT p.id FROM payouts p WHERE amount_cents <> (SELECT SUM(amount_cents) FROM commissions WHERE payout_id = p.id)`,
+        )
+        .all(),
+    ).toEqual([])
+    for (const db of [together, single]) db.raw.close()
   }
 }, 30_000)

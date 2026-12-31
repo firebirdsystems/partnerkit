@@ -11,12 +11,14 @@ import type { Env, ExecutionContext } from "./env"
 import { json } from "./http"
 import { handleFeed } from "./feed"
 import { resumeNotices } from "./notices"
+import { resumePayoutEmails } from "./payout-emails"
 import { handlePortal } from "./portal"
 import { handleProgramInfo, isProgramInfo, sweepRan } from "./program-info"
 import { handleProgramPage, isProgramPage, warnIfPageShadowed } from "./program-page"
 import { settleRefundTotals } from "./stripe/charges"
 import { handleWebhook } from "./stripe/webhook"
 import { sendSummary } from "./summary"
+import { DAY_MS } from "./time"
 
 /** Fixed routes, which take precedence over the program page. Null if none matches. */
 function fixedRoute(req: Request, env: Env, ctx: ExecutionContext): Response | Promise<Response> | null {
@@ -63,10 +65,13 @@ const worker = {
       console.error("[sweep] failed:", (err as Error).message)
       throw err
     }
-    // Both log their own errors. The summary follows the sweep, to count what has just become payable,
+    // They log their own errors. The summary follows the sweep, to count what has just become payable,
     // and comes before the partner emails, which can use up the requests a run may make.
     await sendSummary(env)
-    await resumeNotices(env)
+    // Only one queue in a run, for the same reason. They take turns to be first, a day each.
+    const queues = [resumePayoutEmails, resumeNotices]
+    if (Math.floor(Date.now() / DAY_MS) % 2) queues.reverse()
+    for (const resume of queues) if ((await resume(env)) > 0) break
   },
 }
 

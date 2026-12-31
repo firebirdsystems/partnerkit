@@ -73,22 +73,52 @@ offers to record what is left, however small. It isn't put in a PayPal file:
 pay it by hand. If you disabled someone for breaking your terms, decide what
 you owe them before you pay.
 
+### Recording several at once
+
+Once you have paid several partners, by PayPal, bank transfer or any other way,
+**Record USD payments together** on the Payouts page (one link for each
+currency) records them in one go:
+
+1. Tick the partners you paid. Balances below the minimum, on hold or in an open
+   PayPal file aren't listed.
+2. Give the batch a reference, such as `Wise March`. No two payouts can have the
+   same one, so each is saved with the partner's number: `Wise March/partner-12`.
+   Partners see it. You can type a payment's own reference, such as its
+   transaction id, instead.
+3. Review the amounts and the total, and record them.
+
+All of them are recorded or none. If a balance has changed since you ticked it,
+you are told which. If you paid someone something other than their balance, leave
+them out and use "Record a payment already sent" on their page, which also asks
+how you paid. A recorded payout can't be undone.
+
+Up to 20 partners are emailed straight away, and the daily run emails up to 20
+more each day, or every other day while a [notice to partners](agreement.md) is
+waiting too. `emailsPerRun`
+[raises that limit](agreement.md#sending-more-at-a-time). The Payouts page shows how
+many are waiting, with a button to send the next, and names any whose email failed.
+
+### PayPal files
+
 To pay several partners at once, the Payouts page makes a file for each
 currency that PayPal Payouts takes as an upload (PayPal has to turn Payouts on
 for your account). It holds the balances you can pay now: at or above the
 minimum, to a PayPal email that isn't on hold. PayPal gives each payment in
-the file its own transaction id, and you record each one on the Payouts page
-as you would a payment sent by hand.
+the file its own transaction id. Record the payments together with **Record its
+payments together**, where they start ticked: untick any that failed or are
+unclaimed. Or record each one by itself, with its transaction id.
 
 The admin remembers a file until every payment in it is recorded:
 
 - Each payment is recorded at the amount and to the address in the file. If
-  the partner's balance has changed since, you are asked to confirm what was
-  sent, and the difference carries over to their next payout.
+  the partner's balance has changed since, you are shown it before you confirm
+  what was sent, and the difference carries over to their next payout.
 - No other file is made in that currency meanwhile, so a balance can't be sent
   twice. A partner who becomes payable after the file waits for the next one,
-  or you pay them by hand.
-- Only recording a payment from its own row on the Payouts page marks it done.
+  or you pay them by hand. One who is in the file can't be recorded as paid by
+  hand on the Payouts page.
+- Only recording a payment from its own row on the Payouts page, or with the
+  file's others, marks it done.
   A separate payment you send the same partner by hand, recorded on their
   page, leaves the file's payment waiting.
 - You can download the same file again. If you never uploaded it, forget it,

@@ -307,7 +307,7 @@ ${table(["Name", "Code", "Created", "State"], campaignRows)}
 <h2>Commissions</h2>
 ${table(["Paid", "Product", "Plan", "Amount", "State", "Stripe id", "Customer"], commissions.map(commissionCells), [3])}
 <h2>Payouts</h2>
-${table(["Date", "Amount", "PayPal ref", "By", "Id"], payoutRows, [1])}
+${table(["Date", "Amount", "Reference", "By", "Id"], payoutRows, [1])}
 ${
   currencies.length
     ? `<h3>Record a payment already sent</h3>
@@ -318,6 +318,7 @@ Any difference from the payable balance carries over to the next payout.</p>
   <input type="hidden" name="partner_id" value="${p.id}"><input type="hidden" name="sent" value="1">
   <input name="amount" placeholder="Amount sent" required size="10" inputmode="decimal">
   <select name="currency" aria-label="Currency">${currencies.map((c) => `<option value="${esc(c.currency)}">${esc(c.currency.toUpperCase())}</option>`).join("")}</select>
+  <select name="paid_with" aria-label="Paid with"><option value="paypal">PayPal</option><option value="other"${p.paypal_email ? "" : " selected"}>Another way</option></select>
   <input name="paypal_ref" placeholder="Transaction id of this payment" required size="26">
   <button class="secondary">Record as sent</button></form>`
     : ""

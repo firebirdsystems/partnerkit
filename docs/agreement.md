@@ -80,7 +80,9 @@ it goes to before anything is sent. Each partner gets an email of their own,
 and replies go to `ADMIN_EMAIL`.
 
 Up to 20 go out at once. The daily run sends the next 20 of the oldest notice
-still going out, or you can send them from the notice's page. Each partner is tried once. The page lists any that
+still going out, or you can send them from the notice's page. While emails about
+[payouts](payouts.md#recording-several-at-once) are waiting as well, the two take
+turns, a day each. Each partner is tried once. The page lists any that
 failed, with a button to try them again, and the weekly email tells you too. A
 failed one may still have arrived, if the email service was slow to answer. If the
 service refuses everything, such as when a daily quota is used up, the rest wait
@@ -94,3 +96,17 @@ stop any notice from its page.
 
 It is for news that partners need, such as new terms. It adds no unsubscribe
 link, which the law in many places requires in promotions.
+
+### Sending more at a time
+
+The limit of 20 suits the Workers Free plan, which allows a Worker 50 requests at
+a time. On the Workers Paid plan, set a higher one in `program.config.ts`:
+
+```ts
+emailsPerRun: 200,
+```
+
+It can be up to 1000, and also covers emails about payouts recorded together. A
+press of the button stops after about 15 seconds, however many that was. The daily
+run goes on for up to 10 minutes. Either stops when your email service refuses to
+take more, such as at its own daily limit, and the rest wait for the next run.

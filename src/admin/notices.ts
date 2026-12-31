@@ -1,13 +1,13 @@
 /** The admin's Email partners pages: write a notice, preview it, send it and see how it went. */
 
+import { EMAIL_GROUP, emailsPerRun } from "../email-run"
 import { program, programName } from "../config"
+import { canSend } from "../email"
 import type { Env, ExecutionContext } from "../env"
 import { back, day, esc, table } from "../html"
 import {
   type Audience,
   NOTICE_BODY_MAX,
-  NOTICE_GROUP,
-  NOTICE_RUN,
   NOTICE_SUBJECT_MAX,
   audienceSize,
   createNotice,
@@ -34,7 +34,6 @@ interface Draft {
 }
 
 const partners = (n: number) => `${n} partner${n === 1 ? "" : "s"}`
-const canSend = (env: Env) => !!env.EMAIL && !!env.EMAIL_FROM
 
 /** In the draft about new terms, for the owner to replace. */
 const FILL_IN = "(say what changed, and from when)"
@@ -226,7 +225,7 @@ export async function noticePage(env: Env, flash: string, id: string): Promise<R
 <p class="muted">Written by ${esc(n.created_by)}, ${esc(day(n.created_at))}</p>
 ${table(["Sent", "Sending now", "Still to send", "Failed", "Skipped"], [["sent", "sending", "waiting", "failed", "skipped"].map((state) => String(count(state)))], [0, 1, 2, 3])}
 ${held && (count("waiting") || failed.length) ? `<p>${esc(heldText(n.unaccepted_version!))}</p>` : ""}
-${count("waiting") && !held ? `<p>Up to ${NOTICE_RUN} go at a time. The daily run sends the next ones, oldest notice first, or send them now.</p>` : ""}
+${count("waiting") && !held ? `<p>Up to ${emailsPerRun()} go at a time. The daily run sends the next ones (every other day while emails about payouts are waiting too), oldest notice first, or send them now.</p>` : ""}
 ${count("waiting") ? `<div>${held ? "" : button("more", "Send the next ones")} ${button("stop", "Stop sending")}</div>` : ""}
 ${
   failed.length
@@ -249,7 +248,7 @@ export async function continueNotice(env: Env, ctx: ExecutionContext, id: string
   const here = `/admin/email/${id}`
   if (step === "stop") {
     await stopNotice(env, id)
-    return back(here, "msg", `Stopped. Up to ${NOTICE_GROUP} already on their way may still arrive.`)
+    return back(here, "msg", `Stopped. Up to ${EMAIL_GROUP} already on their way may still arrive.`)
   }
   if (!canSend(env)) return back(here, "err", "Email isn't set up, so nothing was sent.")
   const notice = await env

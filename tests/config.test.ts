@@ -304,6 +304,11 @@ describe("checkProgram", () => {
       { ...acme(), weeklySummary: "no" as unknown as boolean },
       "weeklySummary must be true or false",
     ],
+    ...[0, 1001, 2.5, "50"].map((n): [string, ProgramConfig, string] => [
+      `emailsPerRun of ${JSON.stringify(n)}`,
+      { ...acme(), emailsPerRun: n as number },
+      "emailsPerRun must be a whole number from 1 to 1000",
+    ]),
     ["materials that are a list", { ...acme(), materials: [] as unknown as object }, "materials must be an object"],
     [
       "a materials setting that doesn't exist",

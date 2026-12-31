@@ -1,8 +1,9 @@
 /** Emails from the owner to every partner. */
+import { EMAIL_GROUP, EMAIL_RUN } from "../src/email-run"
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
 import { configure, program } from "../src/config"
 import { noticeAction } from "../src/admin/notices"
-import { NOTICE_GROUP, NOTICE_RUN, noticeEmail, resumeNotices, sendNotice, stopNotice } from "../src/notices"
+import { noticeEmail, resumeNotices, sendNotice, stopNotice } from "../src/notices"
 import worker from "../src/service"
 import { sendSummary } from "../src/summary"
 import { location, setupAdmin } from "./helpers/admin-harness"
@@ -159,19 +160,19 @@ describe("sending a notice", () => {
   })
 
   it("goes out a run at a time, by hand or by the daily run, skipping partners disabled since", async () => {
-    crowd(NOTICE_RUN * 2 + 5)
+    crowd(EMAIL_RUN * 2 + 5)
     await send()
-    expect(states()).toEqual({ sent: NOTICE_RUN, waiting: NOTICE_RUN + 5 })
-    t.db.raw.prepare("UPDATE partners SET status = 'disabled' WHERE id = ?").run(NOTICE_RUN * 2 + 5)
+    expect(states()).toEqual({ sent: EMAIL_RUN, waiting: EMAIL_RUN + 5 })
+    t.db.raw.prepare("UPDATE partners SET status = 'disabled' WHERE id = ?").run(EMAIL_RUN * 2 + 5)
     await t.post(`/admin/email/${ID}`, { step: "more" })
-    expect(states()).toEqual({ sent: NOTICE_RUN * 2, waiting: 4, skipped: 1 })
+    expect(states()).toEqual({ sent: EMAIL_RUN * 2, waiting: 4, skipped: 1 })
     await resumeNotices(t.env)
-    expect(states()).toEqual({ sent: NOTICE_RUN * 2 + 4, skipped: 1 })
-    expect(new Set(to()).size).toBe(NOTICE_RUN * 2 + 4)
+    expect(states()).toEqual({ sent: EMAIL_RUN * 2 + 4, skipped: 1 })
+    expect(new Set(to()).size).toBe(EMAIL_RUN * 2 + 4)
   })
 
   it("finishes the oldest notice first, one to a daily run", async () => {
-    crowd(NOTICE_RUN + 1)
+    crowd(EMAIL_RUN + 1)
     await send()
     t.db.raw.prepare("UPDATE notices SET created_at = '2020-01-01T00:00:00.000Z'").run()
     await send({ id: "b".repeat(20) })
@@ -187,7 +188,7 @@ describe("sending a notice", () => {
   it("moves on in the same daily run from notices with no one left to email", async () => {
     const terms = (version: string) =>
       configure({ ...EXAMPLE, agreement: { url: "https://works.example/terms", version } })
-    crowd(NOTICE_RUN + 3)
+    crowd(EMAIL_RUN + 3)
     terms("v2")
     await send({ audience: "unaccepted" })
     await send({ id: "b".repeat(20) })
@@ -205,13 +206,13 @@ describe("sending a notice", () => {
     const prepare = vi.spyOn(t.db, "prepare")
     await resumeNotices(t.env)
     expect(t.email.sent).toHaveLength(3)
-    expect(states()).toEqual({ sent: NOTICE_RUN * 3 + 3, waiting: 3, failed: 3 })
+    expect(states()).toEqual({ sent: EMAIL_RUN * 3 + 3, waiting: 3, failed: 3 })
     expect(prepare.mock.calls.length).toBeLessThan(15)
   })
 
   it("doesn't try the next notice once requests run out", async () => {
     vi.spyOn(console, "error").mockImplementation(() => {})
-    crowd(NOTICE_RUN + 1)
+    crowd(EMAIL_RUN + 1)
     await send()
     await send({ id: "b".repeat(20) })
     const refused = vi.fn(() => {
@@ -220,7 +221,17 @@ describe("sending a notice", () => {
     beforeEmail(refused)
     await resumeNotices(t.env)
     expect(refused).toHaveBeenCalledTimes(1)
-    expect(states()).toEqual({ sent: NOTICE_RUN * 2, waiting: 2 })
+    expect(states()).toEqual({ sent: EMAIL_RUN * 2, waiting: 2 })
+  })
+
+  it("goes out as many at a time as the config says", async () => {
+    configure({ ...program(), emailsPerRun: 30 })
+    crowd(70)
+    await send()
+    expect(states()).toEqual({ sent: 30, waiting: 40 })
+    expect((await t.get(`/admin/email/${ID}`)).html).toContain("Up to 30 go at a time.")
+    await resumeNotices(t.env)
+    expect(states()).toEqual({ sent: 60, waiting: 10 })
   })
 
   it("starts no more emails once a run has gone on too long", async () => {
@@ -236,7 +247,10 @@ describe("sending a notice", () => {
     const kept: Promise<unknown>[] = []
     const ctx = { waitUntil: (p: Promise<unknown>) => void kept.push(p) }
     const form: Record<string, string> = { ...DRAFT, id: ID, step: "send" }
-    const field = Object.assign((k: string) => form[k] ?? "", { has: (k: string) => k in form })
+    const field = Object.assign((k: string) => form[k] ?? "", {
+      has: (k: string) => k in form,
+      keys: () => Object.keys(form),
+    })
     await noticeAction(t.env, ctx, "a@works.example", field)
     expect(kept).toHaveLength(1)
   })
@@ -271,43 +285,43 @@ describe("sending a notice", () => {
 
   it("skips partners who are disabled or accept the terms before their turn", async () => {
     configure({ ...EXAMPLE, agreement: { url: "https://works.example/terms", version: "v2" } })
-    crowd(NOTICE_RUN + 3)
+    crowd(EMAIL_RUN + 3)
     await send({ audience: "unaccepted" })
-    t.db.raw.prepare("UPDATE partners SET status = 'disabled' WHERE id = ?").run(NOTICE_RUN + 1)
-    t.db.raw.prepare("INSERT INTO agreements VALUES (?, 'v2', 'u', 'e', 'x', 'portal')").run(NOTICE_RUN + 2)
+    t.db.raw.prepare("UPDATE partners SET status = 'disabled' WHERE id = ?").run(EMAIL_RUN + 1)
+    t.db.raw.prepare("INSERT INTO agreements VALUES (?, 'v2', 'u', 'e', 'x', 'portal')").run(EMAIL_RUN + 2)
     await resumeNotices(t.env)
-    expect(states()).toEqual({ sent: NOTICE_RUN + 1, skipped: 2 })
+    expect(states()).toEqual({ sent: EMAIL_RUN + 1, skipped: 2 })
   })
 
   it("skips partners who become ineligible while earlier emails of the same run go out", async () => {
     configure({ ...EXAMPLE, agreement: { url: "https://works.example/terms", version: "v2" } })
-    crowd(NOTICE_GROUP + 4)
+    crowd(EMAIL_GROUP + 4)
     beforeEmail((address) => {
       if (address !== "p2@example.com") return
-      t.db.raw.prepare("UPDATE partners SET status = 'disabled' WHERE id = ?").run(NOTICE_GROUP + 1)
-      t.db.raw.prepare("INSERT INTO agreements VALUES (?, 'v2', 'u', 'e', 'x', 'portal')").run(NOTICE_GROUP + 3)
+      t.db.raw.prepare("UPDATE partners SET status = 'disabled' WHERE id = ?").run(EMAIL_GROUP + 1)
+      t.db.raw.prepare("INSERT INTO agreements VALUES (?, 'v2', 'u', 'e', 'x', 'portal')").run(EMAIL_GROUP + 3)
     })
     await send({ audience: "unaccepted" })
-    expect(states()).toEqual({ sent: NOTICE_GROUP + 2, skipped: 2 })
-    expect(to()).not.toContain(`p${NOTICE_GROUP + 1}@example.com`)
-    expect(to()).not.toContain(`p${NOTICE_GROUP + 3}@example.com`)
+    expect(states()).toEqual({ sent: EMAIL_GROUP + 2, skipped: 2 })
+    expect(to()).not.toContain(`p${EMAIL_GROUP + 1}@example.com`)
+    expect(to()).not.toContain(`p${EMAIL_GROUP + 3}@example.com`)
   })
 
   it("holds a notice while other terms than those it is about are deployed", async () => {
     configure({ ...EXAMPLE, agreement: { url: "https://works.example/terms", version: "v2" } })
-    crowd(NOTICE_RUN + 3)
+    crowd(EMAIL_RUN + 3)
     await send({ audience: "unaccepted" })
     configure({ ...EXAMPLE, agreement: { url: "https://works.example/terms", version: "v3" } })
     await resumeNotices(t.env)
     expect(location(await t.post(`/admin/email/${ID}`, { step: "more" })).err).toContain("isn't the current one")
-    expect(states()).toEqual({ sent: NOTICE_RUN, waiting: 3 })
+    expect(states()).toEqual({ sent: EMAIL_RUN, waiting: 3 })
     const { html } = await t.get(`/admin/email/${ID}`)
     expect(html).toContain("No more go out unless it is again")
     expect(html).not.toContain("Send the next ones")
     // A rolled back deploy, made again.
     configure({ ...EXAMPLE, agreement: { url: "https://works.example/terms", version: "v2" } })
     await resumeNotices(t.env)
-    expect(states()).toEqual({ sent: NOTICE_RUN + 3 })
+    expect(states()).toEqual({ sent: EMAIL_RUN + 3 })
     configure({ ...EXAMPLE, agreement: { url: "https://works.example/terms", version: "v3" } })
     expect((await t.get(`/admin/email/${ID}`)).html).not.toContain("No more go out")
   })
@@ -330,19 +344,19 @@ describe("sending a notice", () => {
   })
 
   it("stops when the owner says so", async () => {
-    crowd(NOTICE_RUN + 3)
+    crowd(EMAIL_RUN + 3)
     await send()
     expect((await t.get(`/admin/email/${ID}`)).html).toContain("Stop sending")
     await t.post(`/admin/email/${ID}`, { step: "stop" })
     await resumeNotices(t.env)
-    expect(states()).toEqual({ sent: NOTICE_RUN, skipped: 3 })
+    expect(states()).toEqual({ sent: EMAIL_RUN, skipped: 3 })
   })
 
   it("stops though a run is under way, after the group it has claimed", async () => {
     crowd(12)
     beforeEmail((address) => address === "p2@example.com" && stopNotice(t.env, ID))
     await send()
-    expect(states()).toEqual({ sent: NOTICE_GROUP, skipped: 12 - NOTICE_GROUP })
+    expect(states()).toEqual({ sent: EMAIL_GROUP, skipped: 12 - EMAIL_GROUP })
   })
 
   it("retries only the failed ones of a stopped notice", async () => {
@@ -393,7 +407,7 @@ describe("sending a notice", () => {
     "waits when the email service refuses everything (%s)",
     async (code) => {
       vi.spyOn(console, "error").mockImplementation(() => {})
-      crowd(NOTICE_GROUP + 3)
+      crowd(EMAIL_GROUP + 3)
       const refused = vi.fn(() => {
         throw Object.assign(new Error("over quota"), { code })
       })
@@ -401,10 +415,10 @@ describe("sending a notice", () => {
       expect(location(await send()).err).toContain("No more can be sent for now")
       await resumeNotices(t.env)
       expect(refused).toHaveBeenCalledTimes(2)
-      expect(states()).toEqual({ waiting: NOTICE_GROUP + 3 })
+      expect(states()).toEqual({ waiting: EMAIL_GROUP + 3 })
       recover()
       await resumeNotices(t.env)
-      expect(states()).toEqual({ sent: NOTICE_GROUP + 3 })
+      expect(states()).toEqual({ sent: EMAIL_GROUP + 3 })
     },
   )
 
@@ -440,7 +454,7 @@ describe("sending a notice", () => {
       vi.spyOn(console, "error").mockImplementation(() => {})
       vi.useFakeTimers({ toFake: ["Date"], now: START })
       t.env.ADMIN_EMAIL = "owner@works.example"
-      crowd(NOTICE_RUN * 2 + 2)
+      crowd(EMAIL_RUN * 2 + 2)
       await send()
     })
 
@@ -448,7 +462,7 @@ describe("sending a notice", () => {
       refusePartners()
       expect(await daily(1)).toBe("")
       expect(await daily(2)).toBe("")
-      expect(await daily(4)).toContain(`Since 2026-06-02, ${REFUSED}, and ${NOTICE_RUN + 2} are waiting.`)
+      expect(await daily(4)).toContain(`Since 2026-06-02, ${REFUSED}, and ${EMAIL_RUN + 2} are waiting.`)
     })
 
     it("forgets a refusal when the notice is stopped, so a later one isn't dated from it", async () => {
@@ -465,7 +479,7 @@ describe("sending a notice", () => {
       await daily(1)
       recover()
       expect(await daily(2)).not.toContain(REFUSED)
-      expect(states()).toEqual({ sent: NOTICE_RUN * 2, waiting: 2 })
+      expect(states()).toEqual({ sent: EMAIL_RUN * 2, waiting: 2 })
       expect(await daily(9)).not.toContain(REFUSED)
     })
 
@@ -592,7 +606,7 @@ describe("sending a notice", () => {
 
   it("sends the summary before partner emails, which may use up the requests", async () => {
     vi.spyOn(console, "error").mockImplementation(() => {})
-    crowd(NOTICE_RUN + 2)
+    crowd(EMAIL_RUN + 2)
     await send()
     t.partner({ name: "New", email: "new@example.com", status: "pending" })
     t.env.ADMIN_EMAIL = "owner@works.example"
@@ -604,11 +618,11 @@ describe("sending a notice", () => {
     await worker.scheduled({}, t.env, { waitUntil() {} })
     expect(to()).toEqual(["owner@works.example"])
     expect(limit).toHaveBeenCalledTimes(2)
-    expect(states()).toEqual({ sent: NOTICE_RUN, waiting: 2 })
+    expect(states()).toEqual({ sent: EMAIL_RUN, waiting: 2 })
   })
 
   it("takes few queries", async () => {
-    crowd(NOTICE_RUN + 1)
+    crowd(EMAIL_RUN + 1)
     const prepare = vi.spyOn(t.db, "prepare")
     await send()
     expect(prepare.mock.calls.length).toBeLessThan(20)

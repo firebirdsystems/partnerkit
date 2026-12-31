@@ -17,6 +17,7 @@ const ADMIN = [
   "/admin",
   "/admin/partners/1",
   "/admin/payouts",
+  "/admin/payouts/batch?currency=usd",
   "/admin/campaigns",
   "/admin/campaigns?by=campaign",
   "/admin/reversed",

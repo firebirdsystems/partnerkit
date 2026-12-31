@@ -224,6 +224,18 @@ describe("recording a payout", () => {
     expect(one("SELECT SUM(amount_cents) AS n FROM commissions WHERE state = 'payable'")).toEqual({ n: -3000 })
   })
 
+  it("emails a partner paid another way without naming PayPal, which their page picks if they have no PayPal email", async () => {
+    const id = payable(3000, { paypal_email: null })
+    const other = `<option value="other" selected>Another way</option>`
+    expect((await t.get(`/admin/partners/${id}`)).html).toContain(other)
+    const form = { partner_id: String(id), sent: "1", amount: "30.00", currency: "usd", paypal_ref: "WISE-77" }
+    await t.post("/admin/payouts", { ...form, paid_with: "other" })
+    expect(t.email.sent[0]!.text).toContain("The reference is WISE-77.")
+    expect(t.email.sent[0]!.text).not.toContain("PayPal")
+    t.db.raw.exec("UPDATE partners SET paypal_email = 'pp@example.com'")
+    expect((await t.get(`/admin/partners/${id}`)).html).not.toContain(other)
+  })
+
   it("offers no such form for a partner with no sales", async () => {
     const { html } = await t.get(`/admin/partners/${t.partner()}`)
     expect(html).not.toContain("Record a payment already sent")

@@ -43,6 +43,7 @@ the record of the terms they accepted, with the email they used then.
 UPDATE codes SET campaign = 'deleted-' || rowid WHERE campaign IS NOT NULL AND partner_id = 12 AND partner_id IN (SELECT id FROM partners WHERE status = 'disabled');
 UPDATE notice_recipients SET email = NULL WHERE partner_id = 12 AND partner_id IN (SELECT id FROM partners WHERE status = 'disabled');
 UPDATE paypal_file_rows SET paypal_email = '' WHERE payout_id IS NOT NULL AND partner_id = 12 AND partner_id IN (SELECT id FROM partners WHERE status = 'disabled');
+DELETE FROM payout_emails WHERE payout_id IN (SELECT po.id FROM payouts po JOIN partners p ON p.id = po.partner_id WHERE p.id = 12 AND p.status = 'disabled');
 DELETE FROM feed_tokens WHERE partner_id = 12 AND partner_id IN (SELECT id FROM partners WHERE status = 'disabled');
 DELETE FROM login_links WHERE partner_id = 12 AND partner_id IN (SELECT id FROM partners WHERE status = 'disabled');
 UPDATE partners SET name = 'Deleted partner', email = 'deleted-' || id || '@deleted.invalid', paypal_email = NULL, paypal_previous_email = NULL, paypal_changed_at = NULL, notes = NULL, requested_code = NULL WHERE id = 12 AND status = 'disabled';

@@ -43,20 +43,25 @@ export async function readCapped(from: Request | Response, max: number): Promise
   }
 }
 
-/** Reads a field, trimmed. `has` tells a blank field from a missing one. */
-export type Form = ((k: string) => string) & { has: (k: string) => boolean }
+/** Reads a field, trimmed. `has` tells a blank field from a missing one, and `keys` are the names of them all. */
+export type Form = ((k: string) => string) & { has: (k: string) => boolean; keys: () => string[] }
 
 /**
  * The trimmed fields of a form POST, or the response that refuses it. Checks the Origin, because a
  * form on another site would carry the visitor's cookies. 32 KiB fits the longest application:
- * 2,000 characters at up to 9 bytes each once encoded.
+ * 2,000 characters at up to 9 bytes each once encoded. `max` is for a longer form, in the admin.
  */
-export async function readForm(req: Request, origins: string[]): Promise<Form | Response> {
+export async function readForm(req: Request, origins: string[], max = 32 * 1024): Promise<Form | Response> {
   if (!origins.includes(req.headers.get("Origin") ?? "")) return new Response("Forbidden", { status: 403 })
-  const text = await readCapped(req, 32 * 1024)
+  const text = await readCapped(req, max)
   if (text === null) return new Response("Payload too large", { status: 413 })
-  const form = new URLSearchParams(text)
-  return Object.assign((k: string) => (form.get(k) ?? "").trim(), { has: (k: string) => form.has(k) })
+  // A map, as URLSearchParams looks through every field for each one, which is slow in a long form.
+  const form = new Map<string, string>()
+  for (const [k, v] of new URLSearchParams(text)) if (!form.has(k)) form.set(k, v)
+  return Object.assign((k: string) => (form.get(k) ?? "").trim(), {
+    has: (k: string) => form.has(k),
+    keys: () => [...form.keys()],
+  })
 }
 
 /** Runs work after the response (ctx.waitUntil) and logs any failure under label. */

@@ -6,7 +6,7 @@
  */
 import { env } from "cloudflare:test"
 import { beforeEach, describe, expect, it, onTestFinished } from "vitest"
-import { recordPayout, recordSale, sweep } from "../../src/commissions"
+import { recordPayout, recordPayouts, recordSale, sweep } from "../../src/commissions"
 import { configure, program } from "../../src/config"
 import { isUniqueViolation } from "../../src/d1"
 import { REQUESTED_CLASH } from "../../src/partner-data"
@@ -41,6 +41,8 @@ describe("the schema on D1", () => {
       "partner_amounts",
       "partner_rates",
       "partners",
+      "payout_batches",
+      "payout_emails",
       "payouts",
       "paypal_file_rows",
       "promotion_credits",
@@ -325,6 +327,73 @@ describe("a PayPal file on D1 (rows passed through json_each, checked and writte
     expect(await recordPayout(workerEnv, amy, "usd", "PP-1", "admin@x", 2900, true, at)).toMatchObject({ ok: false })
     expect(await all("SELECT COUNT(*) AS n FROM payouts")).toEqual([{ n: 0 }])
     expect(await all("SELECT payout_id FROM paypal_file_rows")).toEqual([{ payout_id: null }])
+  })
+})
+
+describe("payments recorded together on D1", () => {
+  /** Partners with one payable sale of $30 each. */
+  const crowd = async (n: number) => {
+    const numbers = `WITH RECURSIVE n (i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM n WHERE i < ${n})`
+    await env.DB.batch([
+      env.DB.prepare(
+        `${numbers} INSERT INTO partners (id, name, email, paypal_email, status, created_at)
+         SELECT i, 'P' || i, 'p' || i || '@example.com', 'p' || i || '@example.com', 'active', 'x' FROM n`,
+      ),
+      env.DB.prepare(
+        `${numbers} INSERT INTO commissions (id, product, partner_id, code, plan, basis_cents, rate_bps, currency,
+           earned_cents, amount_cents, paid_at, window_at, payable_at, state, created_at, updated_at)
+         SELECT 'pi_' || i, 'harbor', i, 'x', 'x', 10000, 3000, 'usd', 3000, 3000, 'x', 'x', 'x', 'payable', 'x', 'x' FROM n`,
+      ),
+    ])
+    return Array.from({ length: n }, (_, i) => ({ partnerId: i + 1, cents: 3000, ref: `BATCH/partner-${i + 1}` }))
+  }
+
+  it("records a full PayPal file of 5,000, one of them since refunded in part", async () => {
+    const payments = await crowd(5000)
+    const file = payments.map((p) => ({ id: p.partnerId, email: `p${p.partnerId}@example.com`, cents: p.cents }))
+    expect(await makeFile(workerEnv, "usd", file)).toBe(5000)
+    const at = (await openFiles(workerEnv)).get("usd")!.at
+    await env.DB.prepare("UPDATE commissions SET amount_cents = 1000 WHERE id = 'pi_7'").run()
+    const how = { currency: "usd", createdBy: "admin@x", sent: true, fileAt: at, email: { paypal: true } }
+    expect(await recordPayouts(workerEnv, payments, how)).toHaveLength(5000)
+    expect((await openFiles(workerEnv)).size).toBe(0)
+    expect(
+      await all(`SELECT (SELECT COUNT(*) FROM payouts) AS payouts, (SELECT COUNT(*) FROM payout_emails) AS emails,
+        (SELECT SUM(amount_cents) FROM commissions WHERE state = 'paid') AS paid,
+        (SELECT COUNT(DISTINCT payout_id) FROM commissions) AS covered`),
+    ).toEqual([{ payouts: 5000, emails: 5000, paid: 15_000_000, covered: 5000 }])
+    expect(await all("SELECT partner_id, amount_cents FROM commissions WHERE state = 'payable'")).toEqual([
+      { partner_id: 7, amount_cents: -2000 },
+    ])
+  }, 30_000)
+
+  it("takes the longest references for all 5,000, near D1's limit on a value", async () => {
+    const payments = (await crowd(5000)).map((p) => ({ ...p, ref: String(p.partnerId).padEnd(100, "支") }))
+    const how = { currency: "usd", createdBy: "admin@x", batch: "b1", email: { paypal: true } }
+    expect(await recordPayouts(workerEnv, payments, how)).toHaveLength(5000)
+  }, 30_000)
+
+  it("refuses them all when one partner has been paid since the balances were read", async () => {
+    const payments = await crowd(3)
+    const how = { currency: "usd", createdBy: "admin@x", seen: 0 }
+    expect(await recordPayouts(workerEnv, [payments[0]!], how)).toHaveLength(1)
+    await env.DB.prepare("UPDATE commissions SET state = 'payable', payout_id = NULL WHERE partner_id = 1").run()
+    const again = payments.map((p) => ({ ...p, ref: `again-${p.partnerId}` }))
+    expect(await recordPayouts(workerEnv, again, how)).toBe("changed")
+    expect(await recordPayouts(workerEnv, again, { ...how, seen: 1 })).toHaveLength(3)
+  })
+
+  it("records none when one balance has changed, or one reference is taken", async () => {
+    const payments = await crowd(3)
+    const how = { currency: "usd", createdBy: "admin@x" }
+    expect(await recordPayouts(workerEnv, [...payments.slice(0, 2), { ...payments[2]!, cents: 2900 }], how)).toBe(
+      "changed",
+    )
+    expect(await recordPayouts(workerEnv, [payments[0]!, { ...payments[1]!, ref: "batch/PARTNER-1" }], how)).toBe(
+      "used",
+    )
+    expect(await all("SELECT COUNT(*) AS n FROM payouts")).toEqual([{ n: 0 }])
+    expect(await recordPayouts(workerEnv, payments, how)).toHaveLength(3)
   })
 })
 

@@ -46,6 +46,8 @@ function emailHtml(msg: Message): string {
 ${html}</div></div>`
 }
 
+export const canSend = (env: Env) => !!env.EMAIL && !!env.EMAIL_FROM
+
 /** Sends one message. Logs and returns false if email isn't configured or the send fails. */
 export const sendEmail = async (env: Env, msg: Message): Promise<boolean> => (await trySend(env, msg)) === "sent"
 
@@ -162,11 +164,14 @@ export function accountChangedEmail(to: string, name: string, changes: string[],
   }
 }
 
-/** `link` is the portal's payouts page, or null for a partner who can't sign in. */
+/**
+ * `paypalEmail` is null for a payment that didn't go through PayPal, and '' for one whose address isn't
+ * known. `link` is the portal's payouts page, or null for a partner who can't sign in.
+ */
 export function payoutEmail(
   to: string,
   name: string,
-  payout: { amount: string; paypalRef: string; paypalEmail: string },
+  payout: { amount: string; paypalRef: string; paypalEmail: string | null },
   link: string | null,
   replyTo?: string,
 ): Message {
@@ -175,7 +180,9 @@ export function payoutEmail(
     subject: `${program().company} paid you ${payout.amount}`,
     paragraphs: [
       `Hi ${name},`,
-      `We sent you ${payout.amount} through PayPal${payout.paypalEmail ? `, to ${payout.paypalEmail}` : ""}, for your ${program().company} partner commissions. The PayPal reference is ${payout.paypalRef}.`,
+      payout.paypalEmail === null
+        ? `We sent you ${payout.amount} for your ${program().company} partner commissions. The reference is ${payout.paypalRef}.`
+        : `We sent you ${payout.amount} through PayPal${payout.paypalEmail ? `, to ${payout.paypalEmail}` : ""}, for your ${program().company} partner commissions. The PayPal reference is ${payout.paypalRef}.`,
       ...(link ? ["Your portal shows the sales it covers:", { url: link, label: "See your payouts" }] : []),
       program().look?.payoutSignOff ?? "Thank you for recommending us.",
     ],

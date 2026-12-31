@@ -17,7 +17,7 @@ export const UNRECORDED_DAYS = 90
 /** Lines of each kind an email lists before it says how many more there are. */
 const LISTED = 10
 
-const setting = async (env: Env, name: string) =>
+export const setting = async (env: Env, name: string) =>
   (await env.DB!.prepare("SELECT value FROM settings WHERE name = ?").bind(name).first<{ value: string }>())?.value ??
   null
 

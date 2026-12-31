@@ -606,9 +606,9 @@ async function payoutsPage(env: Env, partner: SessionPartner): Promise<Response>
   return render(
     "Payouts",
     `<h1>Payouts</h1>
-<p class="muted">Sent through PayPal${partner.paypal_email ? ` to ${esc(partner.paypal_email)}` : ""}. The PayPal reference matches the transaction in your PayPal account.</p>
+<p class="muted">${partner.paypal_email ? `Payments through PayPal go to ${esc(partner.paypal_email)}. ` : ""}The reference is the payment's transaction id in PayPal, or the name we gave a group of payments with your partner number after it.</p>
 <p>${downloadForm("/portal/payouts.csv")}</p>
-${table(["Date", "Amount", "PayPal reference", "Covers"], rows, [1])}`,
+${table(["Date", "Amount", "Reference", "Covers"], rows, [1])}`,
   )
 }
 

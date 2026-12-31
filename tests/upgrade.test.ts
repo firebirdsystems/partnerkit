@@ -10,6 +10,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
 import pkg from "../package.json"
 import { recordPayout, sweep } from "../src/commissions"
 import { createProgram } from "../src/index"
+import { forgetFile, openFiles } from "../src/paypal-file"
 import { createD1 } from "./helpers/d1"
 import { SESSION, atLeast, deliver, envFor, invoice, programAt, purchase, refund, stripeApi } from "./upgrade/history"
 
@@ -162,6 +163,15 @@ describe.each(installs)("an install of $version, upgraded", (install) => {
 
   it("pays out what was owed, once what was held can be paid", async () => {
     await sweep(env, "2027-01-01T00:00:00.000Z")
+    // Some releases had a PayPal file open, with Sarah's payment in it. Until it is forgotten, a payment by hand
+    // would be a second one.
+    for (const [currency, file] of await openFiles(env)) {
+      expect(await recordPayout(env, 1, currency, "PAYPAL-0", "owner@works.example")).toMatchObject({
+        ok: false,
+        error: expect.stringContaining("in the open PayPal file"),
+      })
+      await forgetFile(env, currency, file.at)
+    }
     // An id used before the upgrade can't be used again, in any letter case. Tried while there is a balance to
     // pay: without one, it would be refused for that.
     expect(await recordPayout(env, 1, "usd", "paypal-1", "owner@works.example")).toEqual({

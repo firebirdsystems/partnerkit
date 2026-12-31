@@ -4,11 +4,11 @@
  */
 
 import { productConfig, productIds, program, type TermsConfig } from "./config"
-import { isUniqueViolation, type D1Database, type D1PreparedStatement, type D1Result } from "./d1"
+import { isUniqueViolation, type D1Database, type D1PreparedStatement } from "./d1"
 import type { Env, Product } from "./env"
 import { currencyDigits } from "./money"
 import { foldEmail } from "./partner-fields"
-import { FILE_ROW, waitingCents } from "./paypal-file"
+import { inOpenFile, isWaiting, waitingCents } from "./paypal-file"
 import { DAY_MS, now } from "./time"
 
 export interface CommissionRow {
@@ -921,16 +921,177 @@ export const isFinalBalance = (partnerId: string, currency: string) =>
   `(EXISTS (SELECT 1 FROM partners fp WHERE fp.id = ${partnerId} AND fp.status = 'disabled')
     AND NOT EXISTS (SELECT 1 FROM commissions fc WHERE fc.partner_id = ${partnerId} AND fc.currency = ${currency} AND fc.state = 'held'))`
 
+/** A payment to record. Null cents is whatever the balance is. */
+export interface PartnerPayment {
+  partnerId: number
+  cents: number | null
+  /** PayPal's transaction id, or what else names it. No two payouts have the same. */
+  ref: string
+}
+
+interface PaymentOptions {
+  currency: string
+  createdBy: string
+  /** The money has gone, so the payments are recorded even where the balance is different. */
+  sent?: boolean
+  /** When the PayPal file that the payments are in was made. */
+  fileAt?: string | null
+  /** The last payout, by rowid, when the balances were read. A partner paid since is refused. */
+  seen?: number | null
+  /** An id for these payments together. Once they are recorded under it, nothing else is. */
+  batch?: string | null
+  /** Set to have an email to each partner wait to be sent (payout-emails.ts), and whether it says PayPal. */
+  email?: { paypal: boolean } | null
+}
+
+export type Recorded = { id: string; partnerId: number; amountCents: number }
+
+/** The payments, as a table. `?1` is their JSON. */
+const PAYMENTS = `i AS (SELECT value ->> 'id' AS id, value ->> 'partnerId' AS partner_id, value ->> 'cents' AS cents,
+    value ->> 'ref' AS ref FROM json_each(?1))`
+
+/** SQL for the payout, among those just recorded, of a row's partner. */
+const payoutOf = (row: string) =>
+  `(SELECT po.id FROM payouts po WHERE po.partner_id = ${row}.partner_id AND po.id IN (SELECT id FROM i))`
+
 /**
- * Records a payout already sent through PayPal, marking all the partner's payable rows in that
- * currency paid. The sum and the update share a transaction.
+ * Records payments already made, one to a partner, marking all of each partner's payable rows in
+ * that currency paid. It is all of them or none, in one transaction: "changed" if any can't be
+ * recorded, and "used" if a reference is already a payout's, or the batch is recorded.
  *
- * `expectedCents` is the balance the admin saw. If it has changed, nothing is recorded unless
- * `sent` says the money has gone. Then the difference goes on two rows that cancel out: one in this
- * payout, so its rows add up, and its opposite left payable, so the next payout corrects it.
+ * Without `sent`, each balance has to be the payment's cents, at least the minimum, and not in an open
+ * PayPal file, which would pay it a second time. With it, a
+ * difference goes on two rows that cancel out: one in this payout, so its rows add up, and its
+ * opposite left payable, so the next payout corrects it.
  *
- * `fileAt` marks the payout as the partner's payment in the PayPal file made then. It is refused
- * unless that payment is still waiting at this amount, so it can't be recorded twice.
+ * With `seen`, a balance is refused if the partner has been paid in that currency since, as it is
+ * then another one, even at the same amount.
+ *
+ * With `fileAt`, each has to be waiting in that file at this amount, so none is recorded twice.
+ */
+export async function recordPayouts(
+  env: Env,
+  payments: PartnerPayment[],
+  { currency, createdBy, sent = false, fileAt = null, seen = null, batch = null, email = null }: PaymentOptions,
+): Promise<Recorded[] | "changed" | "used"> {
+  const db = env.DB!
+  const stamp = now()
+  const items = JSON.stringify(payments.map((p) => ({ ...p, id: `po_${crypto.randomUUID().replace(/-/g, "")}` })))
+  const amount = sent ? "b.cents" : "b.total"
+  // Any amount, once sent, but it needs a sale to hang a difference on.
+  const allowed = sent
+    ? "b.cents > 0 AND EXISTS (SELECT 1 FROM commissions c WHERE c.partner_id = b.partner_id AND c.currency = ?2 AND c.parent_id IS NULL)"
+    : `b.total >= CASE WHEN ${isFinalBalance("b.partner_id", "?2")} THEN 1 ELSE ?5 END AND (b.cents IS NULL OR b.total = b.cents)
+         AND (?6 IS NOT NULL OR NOT ${inOpenFile("b.partner_id", "?2")})`
+  // Both rows hang off one of the partner's sales, one in the payout if there is one. They cancel
+  // out, so its total is unchanged.
+  const difference = (sign: "" | "-", state: "paid" | "payable") =>
+    db
+      .prepare(
+        `WITH ${PAYMENTS},
+         d AS (
+           SELECT po.id AS payout,
+             po.amount_cents - coalesce((SELECT SUM(amount_cents) FROM commissions WHERE payout_id = po.id), 0) AS cents,
+             coalesce(
+               (SELECT c.id FROM commissions c WHERE c.payout_id = po.id AND c.parent_id IS NULL
+                 ORDER BY c.paid_at DESC, c.id LIMIT 1),
+               (SELECT c.id FROM commissions c WHERE c.partner_id = po.partner_id AND c.currency = ?2 AND c.parent_id IS NULL
+                 ORDER BY c.paid_at DESC, c.id LIMIT 1)) AS sale
+           FROM i CROSS JOIN payouts po ON po.id = i.id
+         )
+         INSERT INTO commissions (id, parent_id, product, partner_id, code, plan, customer_ref,
+           basis_cents, rate_bps, currency, earned_cents, amount_cents, paid_at, window_at, payable_at, state,
+           payout_id, created_at, updated_at)
+         SELECT m.id || ':adj:' || ((SELECT COUNT(*) FROM commissions a WHERE a.parent_id = m.id) + 1), m.id, m.product,
+           m.partner_id, m.code, '${PAYOUT_DIFFERENCE}', m.customer_ref, 0, m.rate_bps, m.currency,
+           ${sign}d.cents, ${sign}d.cents, ?3, m.window_at, ?3, '${state}', ${state === "paid" ? "d.payout" : "NULL"}, ?3, ?3
+         FROM d CROSS JOIN commissions m ON m.id = d.sale WHERE d.cents <> 0`,
+      )
+      .bind(items, currency, stamp)
+  try {
+    const [insert] = await db.batch<{ id: string; partner_id: number; amount_cents: number }>([
+      db
+        .prepare(
+          `WITH ${PAYMENTS},
+           b AS (
+             SELECT i.*, (SELECT SUM(amount_cents) FROM commissions
+               WHERE partner_id = i.partner_id AND currency = ?2 AND state = 'payable') AS total
+             FROM i
+           ),
+           v AS (
+             SELECT b.id, b.partner_id, b.ref, ${amount} AS amount, ${allowed}
+               AND (?6 IS NULL OR ${isWaiting({ partnerId: "b.partner_id", currency: "?2", at: "?6", amount })})
+               AND (?7 IS NULL OR NOT EXISTS (SELECT 1 FROM payouts later
+                 WHERE later.partner_id = b.partner_id AND later.currency = ?2 AND later.rowid > ?7)) AS ok
+             FROM b
+           )
+           INSERT INTO payouts (id, partner_id, amount_cents, currency, paypal_ref, paid_at, created_by)
+           SELECT id, partner_id, amount, ?2, ref, ?3, ?4 FROM v WHERE NOT EXISTS (SELECT 1 FROM v WHERE ok IS NOT TRUE)
+           RETURNING id, partner_id, amount_cents`,
+        )
+        .bind(items, currency, stamp, createdBy, minimumPayout(currency), fileAt, seen),
+      // Not UPDATE ... FROM, for which SQLite reads every payment again for each row.
+      db
+        .prepare(
+          `WITH ${PAYMENTS}
+           UPDATE commissions SET state = 'paid', updated_at = ?3, payout_id = ${payoutOf("commissions")}
+           WHERE id IN (SELECT c.id FROM i CROSS JOIN payouts po ON po.id = i.id
+             CROSS JOIN commissions c ON c.partner_id = po.partner_id AND c.currency = ?2 AND c.state = 'payable')`,
+        )
+        .bind(items, currency, stamp),
+      ...(fileAt
+        ? [
+            db
+              .prepare(
+                `WITH ${PAYMENTS}
+                 UPDATE paypal_file_rows SET payout_id = ${payoutOf("paypal_file_rows")}
+                 WHERE currency = ?2 AND made_at = ?3 AND payout_id IS NULL
+                   AND partner_id IN (SELECT po.partner_id FROM i CROSS JOIN payouts po ON po.id = i.id)`,
+              )
+              .bind(items, currency, fileAt),
+          ]
+        : []),
+      // Payable row first: after the paid one is in, the difference would compute as zero.
+      ...(sent ? [difference("-", "payable"), difference("", "paid")] : []),
+      ...(batch
+        ? [
+            db
+              .prepare(
+                `WITH ${PAYMENTS} INSERT INTO payout_batches (id, recorded_at)
+                 SELECT ?2, ?3 WHERE EXISTS (SELECT 1 FROM i CROSS JOIN payouts po ON po.id = i.id)`,
+              )
+              .bind(items, batch, stamp),
+          ]
+        : []),
+      ...(email
+        ? [
+            db
+              .prepare(
+                `WITH ${PAYMENTS}
+                 INSERT INTO payout_emails (payout_id, paypal, paypal_email)
+                 SELECT po.id, ?2, (SELECT f.paypal_email FROM paypal_file_rows f WHERE f.partner_id = po.partner_id
+                   AND f.currency = po.currency AND f.payout_id = po.id)
+                 FROM i CROSS JOIN payouts po ON po.id = i.id`,
+              )
+              .bind(items, email.paypal ? 1 : 0),
+          ]
+        : []),
+    ])
+    const { results } = insert!
+    if (!results.length) return "changed"
+    return results.map((r) => ({ id: r.id, partnerId: r.partner_id, amountCents: r.amount_cents }))
+  } catch (err) {
+    // The index on the reference refuses a second payout for one PayPal transaction, and the batch's
+    // key a second recording of it.
+    if (isUniqueViolation(err)) return "used"
+    throw err
+  }
+}
+
+/**
+ * Records one payment, as recordPayouts does, and says why if it can't. `expectedCents` is the
+ * balance the admin saw. `sent` says the money has gone. `fileAt` marks it as the partner's payment
+ * in the PayPal file made then.
  */
 export async function recordPayout(
   env: Env,
@@ -942,101 +1103,51 @@ export async function recordPayout(
   sent = false,
   fileAt: string | null = null,
 ): Promise<PayoutResult> {
-  const db = env.DB!
-  const id = `po_${crypto.randomUUID().replace(/-/g, "")}`
-  const stamp = now()
-  const balance =
-    "SELECT SUM(amount_cents) FROM commissions WHERE partner_id = ?2 AND currency = ?3 AND state = 'payable'"
-  // Both rows hang off one of the partner's sales. They cancel out, so its total is unchanged.
-  const difference = (sign: "" | "-", state: "paid" | "payable") =>
-    db
-      .prepare(
-        `WITH m AS (
-           SELECT c.*, (SELECT COUNT(*) FROM commissions a WHERE a.parent_id = c.id) AS n
-           FROM commissions c WHERE c.partner_id = ?2 AND c.currency = ?3 AND c.parent_id IS NULL
-           ORDER BY c.payout_id IS ?1 DESC, c.paid_at DESC, c.id LIMIT 1
-         ),
-         d AS (
-           SELECT amount_cents - coalesce((SELECT SUM(amount_cents) FROM commissions WHERE payout_id = ?1), 0) AS cents
-           FROM payouts WHERE id = ?1
-         )
-         INSERT INTO commissions (id, parent_id, product, partner_id, code, plan, customer_ref,
-           basis_cents, rate_bps, currency, earned_cents, amount_cents, paid_at, window_at, payable_at, state,
-           payout_id, created_at, updated_at)
-         SELECT m.id || ':adj:' || (m.n + 1), m.id, m.product, m.partner_id, m.code, '${PAYOUT_DIFFERENCE}',
-           m.customer_ref, 0, m.rate_bps, m.currency, ${sign}d.cents, ${sign}d.cents, ?4, m.window_at, ?4, '${state}',
-           ${state === "paid" ? "?1" : "NULL"}, ?4, ?4
-         FROM m, d WHERE d.cents <> 0`,
-      )
-      .bind(id, partnerId, currency, stamp)
-  let insert: D1Result<{ amount_cents: number }>
-  try {
-    ;[insert] = await db.batch<{ amount_cents: number }>([
-      db
-        .prepare(
-          sent
-            ? // Any amount: the money has gone. It needs a sale to hang a difference on.
-              `INSERT INTO payouts (id, partner_id, amount_cents, currency, paypal_ref, paid_at, created_by)
-               SELECT ?1, ?2, ?8, ?3, ?4, ?5, ?6 WHERE ?7 IS NOT NULL AND ?8 > 0
-                 AND EXISTS (SELECT 1 FROM commissions WHERE partner_id = ?2 AND currency = ?3 AND parent_id IS NULL)
-                 AND (?9 IS NULL OR ${FILE_ROW.waiting("?8")})
-               RETURNING amount_cents`
-            : `INSERT INTO payouts (id, partner_id, amount_cents, currency, paypal_ref, paid_at, created_by)
-               SELECT ?1, ?2, total, ?3, ?4, ?5, ?6 FROM (${balance.replace("SUM(amount_cents)", "SUM(amount_cents) AS total")})
-               WHERE total >= CASE WHEN ${isFinalBalance("?2", "?3")} THEN 1 ELSE ?7 END AND (?8 IS NULL OR total = ?8) AND (?9 IS NULL OR ${FILE_ROW.waiting("total")})
-               RETURNING amount_cents`,
-        )
-        .bind(id, partnerId, currency, paypalRef, stamp, createdBy, minimumPayout(currency), expectedCents, fileAt),
-      db
-        .prepare(
-          `UPDATE commissions SET state = 'paid', payout_id = ?1, updated_at = ?2
-           WHERE partner_id = ?3 AND currency = ?4 AND state = 'payable' AND EXISTS (SELECT 1 FROM payouts WHERE id = ?1)`,
-        )
-        .bind(id, stamp, partnerId, currency),
-      ...(fileAt ? [db.prepare(FILE_ROW.paid).bind(id, partnerId, currency, fileAt)] : []),
-      // Payable row first: after the paid one is in, the difference would compute as zero.
-      ...(sent ? [difference("-", "payable"), difference("", "paid")] : []),
-    ])
-  } catch (err) {
-    // The index on the reference refuses a second payout for one PayPal transaction.
-    if (isUniqueViolation(err)) {
-      return { ok: false, error: `A payout with PayPal reference ${paypalRef} is already recorded.` }
+  const recorded = await recordPayouts(env, [{ partnerId, cents: expectedCents, ref: paypalRef }], {
+    currency,
+    createdBy,
+    sent,
+    fileAt,
+  })
+  if (recorded === "used")
+    return { ok: false, error: `A payout with PayPal reference ${paypalRef} is already recorded.` }
+  if (recorded !== "changed") return { ok: true, id: recorded[0]!.id, amountCents: recorded[0]!.amountCents }
+  if (fileAt) {
+    const waiting = await waitingCents(env, partnerId, currency, fileAt)
+    if (waiting === null) {
+      return {
+        ok: false,
+        error:
+          "That payment from the file is already recorded, or the file was forgotten. Nothing was recorded this time. Check the page.",
+      }
     }
-    throw err
+    if (waiting !== expectedCents) {
+      return {
+        ok: false,
+        error: "That isn't the amount of the payment in the file. Reload and check before recording.",
+      }
+    }
   }
-  const payout = insert!.results[0]
-  if (!payout) {
-    if (fileAt) {
-      const waiting = await waitingCents(env, partnerId, currency, fileAt)
-      if (waiting === null) {
-        return {
-          ok: false,
-          error:
-            "That payment from the file is already recorded, or the file was forgotten. Nothing was recorded this time. Check the page.",
-        }
-      }
-      if (waiting !== expectedCents) {
-        return {
-          ok: false,
-          error: "That isn't the amount of the payment in the file. Reload and check before recording.",
-        }
-      }
-    }
-    if (sent) return { ok: false, error: "There is no amount to record, or the partner has no sales in that currency." }
-    if (expectedCents === null) return { ok: false, error: "The payable balance is below the minimum payout." }
-    const row = await db
-      .prepare(
-        "SELECT SUM(amount_cents) AS total FROM commissions WHERE partner_id = ? AND currency = ? AND state = 'payable'",
-      )
-      .bind(partnerId, currency)
-      .first<{ total: number | null }>()
-    const balanceCents = row?.total ?? 0
+  if (!sent && !fileAt && (await waitingCents(env, partnerId, currency)) !== null) {
     return {
       ok: false,
       error:
-        "The payable balance changed since the page loaded, or is below the minimum payout. Reload and check before recording. If you have already sent the money, record it on the partner's page.",
-      ...(balanceCents !== expectedCents && { balanceCents }),
+        "This partner has a payment in the open PayPal file, which would pay them again. If that is the payment you sent, record it from its row on the Payouts page. If you have paid them separately, record it on the partner's page.",
     }
   }
-  return { ok: true, id, amountCents: payout.amount_cents }
+  if (sent) return { ok: false, error: "There is no amount to record, or the partner has no sales in that currency." }
+  if (expectedCents === null) return { ok: false, error: "The payable balance is below the minimum payout." }
+  const row = await env
+    .DB!.prepare(
+      "SELECT SUM(amount_cents) AS total FROM commissions WHERE partner_id = ? AND currency = ? AND state = 'payable'",
+    )
+    .bind(partnerId, currency)
+    .first<{ total: number | null }>()
+  const balanceCents = row?.total ?? 0
+  return {
+    ok: false,
+    error:
+      "The payable balance changed since the page loaded, or is below the minimum payout. Reload and check before recording. If you have already sent the money, record it on the partner's page.",
+    ...(balanceCents !== expectedCents && { balanceCents }),
+  }
 }

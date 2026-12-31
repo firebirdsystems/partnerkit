@@ -5,28 +5,14 @@
 
 import { program } from "./config"
 import type { D1Database } from "./d1"
-import { type Link, type Message, trySend } from "./email"
+import type { Link, Message } from "./email"
+import { CLAIM_MS, DAILY_RUN_MS, type Outcome, REFUSED_SINCE, emailRun } from "./email-run"
 import type { Env } from "./env"
-import { DAY_MS, MINUTE_MS, now } from "./time"
+import { DAY_MS, now } from "./time"
 
 export const NOTICE_SUBJECT_MAX = 150
 /** Longer could pass readForm's limit once encoded. */
 export const NOTICE_BODY_MAX = 3000
-/**
- * Emails sent by one request or daily run. The Free plan allows 50 requests a run, and one that
- * Resend says to slow down for takes more than one.
- */
-export const NOTICE_RUN = 20
-/** How many are claimed, and then recorded, at a time. */
-export const NOTICE_GROUP = 5
-/**
- * A run starts no email after this long. A Worker gets 30 seconds once its visitor has gone, and
- * resend() can take 12 over one email.
- */
-const RUN_MS = 15_000
-/** A claim older than this was left by a run that was cut off. */
-const CLAIM_MS = 15 * MINUTE_MS
-
 /** Who a notice goes to: every active partner, or those who haven't accepted the current terms. */
 export type Audience = "active" | "unaccepted"
 
@@ -123,12 +109,18 @@ const skipIneligible = (db: D1Database) =>
  */
 const tidy = (db: D1Database) => db.batch([failCutOff(db), skipIneligible(db)])
 
+interface Recipient {
+  id: number
+  name: string
+  email: string
+}
+
 /**
  * Takes the next few recipients, so that no other run emails them. Checks who is eligible again in
  * the same transaction, as a run's earlier emails leave time for that to change.
  */
 async function claim(db: D1Database, id: string, n: number) {
-  const [, { results }] = await db.batch<{ id: number; name: string; email: string }>([
+  const [, { results }] = await db.batch<Recipient>([
     skipIneligible(db),
     db
       .prepare(
@@ -143,110 +135,64 @@ async function claim(db: D1Database, id: string, n: number) {
   return results.sort((a, b) => a.id - b.id)
 }
 
-interface Outcome {
-  id: number
-  /** 'waiting' hands back one that wasn't tried. */
-  state: "sent" | "failed" | "waiting"
-  email: string | null
-}
-
 /** Records a claimed group. One handed back is skipped if the notice was stopped meanwhile. */
-async function record(db: D1Database, id: string, outcomes: Outcome[]): Promise<void> {
-  const update = db
+const record = (db: D1Database, id: string, outcomes: Outcome<Recipient>[]) =>
+  db
     .prepare(
       `UPDATE notice_recipients SET state = CASE WHEN o.value ->> 'state' = 'waiting'
          AND EXISTS (SELECT 1 FROM notices WHERE id = ?1 AND stopped_at IS NOT NULL)
          THEN 'skipped' ELSE o.value ->> 'state' END, email = o.value ->> 'email' FROM json_each(?2) o
        WHERE notice_id = ?1 AND partner_id = o.value ->> 'id' AND notice_recipients.state = 'sending'`,
     )
-    .bind(id, JSON.stringify(outcomes))
-  // The emails have gone. If this were lost, they would be listed as failed.
-  for (let tries = 3; ; tries--) {
-    try {
-      await update.run()
-      return
-    } catch (err) {
-      if (tries === 1) throw err
-    }
-  }
-}
+    .bind(
+      id,
+      JSON.stringify(
+        outcomes.map(({ item, state }) => ({ id: item.id, state, email: state === "waiting" ? null : item.email })),
+      ),
+    )
+    .run()
 
 /** Sends a notice to its next recipients. False if it stopped because nothing can be sent for now. */
 export async function sendNotice(env: Env, id: string): Promise<boolean> {
   await tidy(env.DB!)
-  return sendWaiting(env, id)
-}
-
-/** The setting that holds when the email service began to refuse every email to partners. */
-const REFUSED_SINCE = "notices_refused_since"
-/** A quota comes back within a day, so only a longer refusal is worth telling the owner about. */
-const REFUSED_MS = 2 * DAY_MS
-
-/** Keeps REFUSED_SINCE: the time of the first refusal since an email was last accepted. */
-async function noteService(db: D1Database, run: { accepted: boolean; refused: boolean }): Promise<void> {
-  const notes = [
-    ...(run.accepted ? [db.prepare("DELETE FROM settings WHERE name = ?").bind(REFUSED_SINCE)] : []),
-    ...(run.refused
-      ? [
-          db
-            .prepare("INSERT INTO settings (name, value) VALUES (?, ?) ON CONFLICT DO NOTHING")
-            .bind(REFUSED_SINCE, now()),
-        ]
-      : []),
-  ]
-  if (notes.length) await db.batch(notes)
-}
-
-/** For the weekly email: since when partners' emails have been refused, and how many wait. Null if there is nothing to tell. */
-export async function longRefusal(env: Env, at: string): Promise<{ since: string; waiting: number } | null> {
-  const row = await env
-    .DB!.prepare(
-      `SELECT s.value AS since, (SELECT COUNT(*) FROM notice_recipients r JOIN notices n ON n.id = r.notice_id
-         WHERE r.state = 'waiting' AND ${ABOUT_CURRENT}) AS waiting
-       FROM settings s WHERE s.name = ?2 AND s.value < ?3`,
-    )
-    .bind(currentVersion(), REFUSED_SINCE, new Date(Date.parse(at) - REFUSED_MS).toISOString())
-    .first<{ since: string; waiting: number }>()
-  return row?.waiting ? row : null
+  return !(await sendWaiting(env, id)).refused
 }
 
 /**
- * Emails up to NOTICE_RUN of those waiting. Each is tried once: a send that failed or was cut off
+ * Emails the next of those waiting. Each is tried once: a send that failed or was cut off
  * may still have arrived, so only the admin has it sent again. If nothing can be sent for now, the
  * run stops, the rest keep waiting, and it returns false.
  */
-async function sendWaiting(env: Env, id: string): Promise<boolean> {
+async function sendWaiting(env: Env, id: string, ms?: number) {
   const db = env.DB!
-  const until = Date.now() + RUN_MS
   const notice = await db
     .prepare(`SELECT subject, body FROM notices WHERE id = ?2 AND ${ABOUT_CURRENT}`)
     .bind(currentVersion(), id)
     .first<{ subject: string; body: string }>()
-  if (!notice) return true
-  let tried = 0
-  let accepted = false
-  let refused = false
-  while (!refused && tried < NOTICE_RUN && Date.now() < until) {
-    const group = await claim(db, id, Math.min(NOTICE_GROUP, NOTICE_RUN - tried))
-    if (!group.length) break
-    const outcomes: Outcome[] = []
-    // One at a time: email services limit how fast they take messages.
-    for (const p of group) {
-      if (Date.now() >= until) break
-      const state = await trySend(env, noticeEmail(p.email, p.name, notice.subject, notice.body, env.ADMIN_EMAIL))
-      if (state === "not_offered") {
-        refused = true
-        break
-      }
-      if (state === "sent") accepted = true
-      outcomes.push({ id: p.id, state, email: p.email })
-    }
-    const untried = group.slice(outcomes.length)
-    tried += outcomes.length
-    await record(db, id, [...outcomes, ...untried.map((p): Outcome => ({ id: p.id, state: "waiting", email: null }))])
+  if (!notice) return { tried: 0, refused: false }
+  const queue = {
+    claim: (n: number) => claim(db, id, n),
+    message: (p: Recipient) => noticeEmail(p.email, p.name, notice.subject, notice.body, env.ADMIN_EMAIL),
+    record: (outcomes: Outcome<Recipient>[]) => record(db, id, outcomes),
   }
-  await noteService(db, { accepted, refused })
-  return !refused
+  return emailRun(env, queue, ms)
+}
+
+/** A quota comes back within a day, so only a longer refusal is worth telling the owner about. */
+const REFUSED_MS = 2 * DAY_MS
+
+/** How many emails to partners wait to be sent. Takes the terms' current version as ?1. */
+const WAITING = `((SELECT COUNT(*) FROM notice_recipients r JOIN notices n ON n.id = r.notice_id
+    WHERE r.state = 'waiting' AND ${ABOUT_CURRENT})
+  + (SELECT COUNT(*) FROM payout_emails WHERE state = 'waiting'))`
+
+/** For the weekly email: since when partners' emails have been refused, and how many wait. Null if there is nothing to tell. */
+export async function longRefusal(env: Env, at: string): Promise<{ since: string; waiting: number } | null> {
+  const row = await env
+    .DB!.prepare(`SELECT s.value AS since, ${WAITING} AS waiting FROM settings s WHERE s.name = ?2 AND s.value < ?3`)
+    .bind(currentVersion(), REFUSED_SINCE, new Date(Date.parse(at) - REFUSED_MS).toISOString())
+    .first<{ since: string; waiting: number }>()
+  return row?.waiting ? row : null
 }
 
 /** Stops a notice. A run under way finishes the group it has claimed. */
@@ -255,8 +201,8 @@ export async function stopNotice(env: Env, id: string): Promise<void> {
   await db.batch([
     db.prepare("UPDATE notices SET stopped_at = ? WHERE id = ?").bind(now(), id),
     db.prepare("UPDATE notice_recipients SET state = 'skipped' WHERE notice_id = ? AND state = 'waiting'").bind(id),
-    // Or a notice sent much later could be said to have been refused since then.
-    db.prepare("DELETE FROM settings WHERE name = ?").bind(REFUSED_SINCE),
+    // Or, with nothing left waiting, a notice sent much later could be said to have been refused since then.
+    db.prepare(`DELETE FROM settings WHERE name = ?2 AND ${WAITING} = 0`).bind(currentVersion(), REFUSED_SINCE),
   ])
 }
 
@@ -281,11 +227,11 @@ export async function retryFailed(env: Env, id: string): Promise<boolean> {
 
 /**
  * Called by the daily run: carries on with the oldest notice that has someone left to email. Only
- * one, as the sweep and the weekly email have already used some of the run's queries. Logs its errors.
+ * one, as the sweep and the weekly email have already used some of the run's queries. Returns how many were tried, and logs its errors.
  */
-export async function resumeNotices(env: Env): Promise<void> {
+export async function resumeNotices(env: Env): Promise<number> {
   try {
-    if (!env.EMAIL || !env.EMAIL_FROM) return
+    if (!env.EMAIL || !env.EMAIL_FROM) return 0
     const db = env.DB!
     await tidy(db)
     const notice = await db
@@ -297,8 +243,9 @@ export async function resumeNotices(env: Env): Promise<void> {
       )
       .bind(currentVersion())
       .first<{ id: string }>()
-    if (notice) await sendWaiting(env, notice.id)
+    return notice ? (await sendWaiting(env, notice.id, DAILY_RUN_MS)).tried : 0
   } catch (err) {
     console.error("[notices] failed:", (err as Error).message)
+    return 0
   }
 }

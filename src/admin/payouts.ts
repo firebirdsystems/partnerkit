@@ -1,5 +1,6 @@
 /** Payable balances, the PayPal file, and recording a payout. */
 
+import { emailsPerRun } from "../email-run"
 import { isFinalBalance, minimumPayout, recordPayout } from "../commissions"
 import { payoutEmail, sendEmail } from "../email"
 import type { Env } from "../env"
@@ -15,11 +16,14 @@ import {
   paypalAmount,
   safeAddress,
 } from "../paypal-file"
+import { unsentPayoutEmails } from "../payout-emails"
 import { render } from "./layout"
+import { BATCH_PATH, canRecord } from "./payout-batch"
 
-interface PayableRow {
+export interface PayableRow {
   id: number
   name: string
+  email: string
   paypal_email: string | null
   paypal_changed_at: string | null
   currency: string
@@ -31,10 +35,10 @@ interface PayableRow {
 }
 
 /** Each partner's payable balance by currency, largest first. */
-async function payableBalances(env: Env): Promise<PayableRow[]> {
+export async function payableBalances(env: Env): Promise<PayableRow[]> {
   const { results } = await env
     .DB!.prepare(
-      `SELECT p.id, p.name, p.paypal_email, p.paypal_changed_at, c.currency, SUM(c.amount_cents) AS payable, COUNT(*) AS n,
+      `SELECT p.id, p.name, p.email, p.paypal_email, p.paypal_changed_at, c.currency, SUM(c.amount_cents) AS payable, COUNT(*) AS n,
          p.status, ${isFinalBalance("p.id", "c.currency")} AS final
        FROM commissions c JOIN partners p ON p.id = c.partner_id
        WHERE c.state = 'payable' GROUP BY p.id, c.currency ORDER BY payable DESC, p.id`,
@@ -42,6 +46,9 @@ async function payableBalances(env: Env): Promise<PayableRow[]> {
     .all<PayableRow>()
   return results
 }
+
+/** At or above the minimum, or the last balance of a partner who has left. */
+export const paysOut = (r: PayableRow) => r.payable >= minimumPayout(r.currency) || (!!r.final && r.payable > 0)
 
 /** At or above the minimum, with a PayPal email that isn't on hold. */
 const canPay = (r: PayableRow) =>
@@ -95,8 +102,23 @@ const recordForm = (partnerId: number, email: string, currency: string, cents: n
              ${fileAt ? `<input type="hidden" name="file_at" value="${esc(fileAt)}">` : ""}<input type="hidden" name="partner_id" value="${partnerId}"><input type="hidden" name="paypal_email" value="${esc(email)}"><input type="hidden" name="currency" value="${esc(currency)}"><input type="hidden" name="amount_cents" value="${cents}">
              <input name="paypal_ref" placeholder="Transaction id of this payment" title="The id of this one payment, not of a batch" required size="26"><button>Record payout</button></form>`
 
+/** The emails about payouts that haven't gone, with what can be done about them. */
+function emailsLeft({ waiting, failed }: { waiting: number; failed: string[] }): string {
+  const form = (step: string, label: string) =>
+    `<form class="inline" method="post" action="/admin/payouts/emails"><button class="secondary" name="step" value="${step}">${label}</button></form>`
+  return `${
+    waiting
+      ? `<div class="msg">${waiting} email${waiting === 1 ? "" : "s"} telling partners of a payout ${waiting === 1 ? "is" : "are"} waiting. The daily run sends up to ${emailsPerRun()}. ${form("send", "Send the next now")}</div>`
+      : ""
+  }${
+    failed.length
+      ? `<div class="msg err">The email about a payout failed, though it may have arrived, for: ${esc(failed.join(", "))}. ${form("retry", "Try again")} ${form("drop", "Don't send them")}</div>`
+      : ""
+  }`
+}
+
 export async function payoutsPage(env: Env, flash: string): Promise<Response> {
-  const [results, files] = await Promise.all([payableBalances(env), openFiles(env)])
+  const [results, files, emails] = await Promise.all([payableBalances(env), openFiles(env), unsentPayoutEmails(env)])
   const sent = (id: number, currency: string) => files.get(currency)?.waiting.find((w) => w.id === id)
 
   // Uses the file's address and amount, not the current ones.
@@ -164,23 +186,32 @@ export async function payoutsPage(env: Env, flash: string): Promise<Response> {
         const n = Math.min(results.filter((r) => r.currency === c && inPaypalFile(r)).length, PAYPAL_FILE_ROWS)
         return `<form class="inline" method="post" action="/admin/payouts/file">${hidden}<button class="secondary">Make the ${code} file (${n} payment${n === 1 ? "" : "s"})</button></form>`
       }
-      return `<p>${code} file of ${esc(day(f.at))}: ${f.waiting.length} of ${f.rows.length} payment${f.rows.length === 1 ? "" : "s"} to record. <a href="/admin/payouts.csv?currency=${esc(c)}&amp;at=${encodeURIComponent(f.at)}">Download it</a>
+      return `<p>${code} file of ${esc(day(f.at))}: ${f.waiting.length} of ${f.rows.length} payment${f.rows.length === 1 ? "" : "s"} to record. <a href="/admin/payouts.csv?currency=${esc(c)}&amp;at=${encodeURIComponent(f.at)}">Download it</a> · <a href="${BATCH_PATH}?currency=${esc(c)}&amp;file=${encodeURIComponent(f.at)}">Record its payments together</a>
 <form class="inline" method="post" action="/admin/payouts/forget">${hidden}<input type="hidden" name="at" value="${esc(f.at)}"><button class="secondary">Forget it</button></form>
 <span class="muted">Forget it only if you never uploaded it, or once you have recorded every payment in it that PayPal sent and the rest failed or came back.</span></p>`
     })
 
+  const several = [
+    ...new Set(results.filter((r) => canRecord(r) && !sent(r.id, r.currency)).map((r) => r.currency)),
+  ].sort()
+
   return render(
     "Payouts",
-    `${flash}
+    `${flash}${emailsLeft(emails)}
 <h1>Payable balances</h1>
 <p class="muted">Send each payment in PayPal as a business payment (Payouts, or goods and services; never friends and family),
 then record it here with PayPal's transaction id. Recording marks every payable row of that partner and currency paid.
 If a balance changes after you have sent a payment, you can still record what you sent.</p>
 ${
+  several.length
+    ? `<p>Paid several at once, in PayPal or another way? ${several.map((c) => `<a href="${BATCH_PATH}?currency=${esc(c)}">Record ${esc(c.toUpperCase())} payments together</a>`).join(" · ")}</p>`
+    : ""
+}
+${
   fileLines.length
     ? `<h2>PayPal files</h2>
-<p class="muted">To send payments together, make a file and upload it to PayPal Payouts, one currency to a file. PayPal gives each payment its own
-transaction id, to record below. No new file is made in a currency until every payment in the last one is recorded.</p>
+<p class="muted">To send payments together, make a file and upload it to PayPal Payouts, one currency to a file. Then record
+its payments, together or one at a time. No new file is made in a currency until every payment in the last one is recorded.</p>
 ${fileLines.join("\n")}`
     : ""
 }
@@ -247,7 +278,7 @@ export async function payout(env: Env, origin: string, field: (k: string) => str
         payoutEmail(
           partner.email,
           partner.name,
-          { amount, paypalRef: ref, paypalEmail: paidTo },
+          { amount, paypalRef: ref, paypalEmail: field("paid_with") === "other" ? null : paidTo },
           partner.status === "active" ? `${origin}/portal/payouts` : null,
           env.ADMIN_EMAIL,
         ),

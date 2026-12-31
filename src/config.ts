@@ -174,6 +174,12 @@ export interface ProgramConfig {
    * and weren't recorded. At most once a week, from the daily run, and not when there is nothing. Default: true.
    */
   weeklySummary?: boolean
+  /**
+   * How many partners are emailed at a time about payouts recorded together, or for an email you write to them all:
+   * by a press of the button, and by each daily run. Up to 1000, for the Workers Paid plan. The Free plan allows a
+   * run few requests, so leave it there. Default: 20.
+   */
+  emailsPerRun?: number
   /** Terms that applicants must accept and partners are asked to. Default: none, and nothing is recorded. */
   agreement?: AgreementConfig
   /** Logos and other files partners may use, and a note on using them, on the portal's links page. */
@@ -222,6 +228,7 @@ const PROGRAM: Settings<ProgramConfig> = {
   minimumPayout: true,
   showTotals: true,
   weeklySummary: true,
+  emailsPerRun: true,
   agreement: true,
   materials: true,
   look: true,
@@ -283,6 +290,11 @@ export function checkProgram(config: ProgramConfig): ProgramConfig {
     fail("showTotals must be true or false")
   if (config.weeklySummary !== undefined && typeof config.weeklySummary !== "boolean")
     fail("weeklySummary must be true or false")
+  if (
+    config.emailsPerRun !== undefined &&
+    (!wholeFrom(config.emailsPerRun, 1) || config.emailsPerRun > MAX_EMAILS_PER_RUN)
+  )
+    fail(`emailsPerRun must be a whole number from 1 to ${MAX_EMAILS_PER_RUN}`)
   if (config.agreement !== undefined) checkAgreement(config.agreement, fail)
   if (config.materials !== undefined) checkMaterials(config.materials, fail)
   if (config.look !== undefined) checkLook(config.look, fail)
@@ -342,6 +354,8 @@ export function checkProgram(config: ProgramConfig): ProgramConfig {
 }
 
 const MAX_SAMPLES = 5
+/** About as many as a daily run has time for, one after another. */
+const MAX_EMAILS_PER_RUN = 1000
 const MAX_FILES = 20
 
 const wholeFrom = (value: unknown, min: number) => Number.isSafeInteger(value) && (value as number) >= min

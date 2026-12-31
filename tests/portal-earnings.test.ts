@@ -492,16 +492,16 @@ describe("payouts", () => {
     await recordPayout(h.env, id, "usd", "PP-2", "admin@x")
     const page = await html("/portal/payouts")
     expect(page).toContain(title("Payouts"))
-    expect(page).toContain('<th>Date</th><th class="num">Amount</th><th>PayPal reference</th><th>Covers</th>')
+    expect(page).toContain('<th>Date</th><th class="num">Amount</th><th>Reference</th><th>Covers</th>')
     expect(page).toContain('<td class="num">$60.00</td>')
     expect(page).toContain("2 commissions</a>")
-    expect(page).toContain("Sent through PayPal to pay@example.com.")
+    expect(page).toContain("Payments through PayPal go to pay@example.com.")
     expect(page).toContain('<form class="inline" method="get" action="/portal/payouts.csv">')
   })
 
   it("omits the PayPal address when the partner has none", async () => {
     h.db.raw.prepare("UPDATE partners SET paypal_email = NULL").run()
-    expect(await html("/portal/payouts")).toContain("Sent through PayPal. The PayPal reference")
+    expect(await html("/portal/payouts")).not.toContain("Payments through PayPal")
   })
 
   it("links each payout to the commissions it covered", async () => {

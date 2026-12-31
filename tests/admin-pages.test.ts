@@ -462,7 +462,7 @@ describe("the admin's tables", () => {
         ["Held #", "Payable #", "Paid out #"],
         ["Code", "Created", "State"],
         ["Paid", ...sale],
-        ["Date", "Amount #", "PayPal ref", "By", "Id"],
+        ["Date", "Amount #", "Reference", "By", "Id"],
       ],
     })
     expect(await page("/admin/payouts")).toEqual({

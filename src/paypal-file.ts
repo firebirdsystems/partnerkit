@@ -119,28 +119,25 @@ export async function makeFile(env: Env, currency: string, rows: FileRow[]): Pro
   return made.meta.changes
 }
 
-/**
- * SQL that records a payout as a file's payment, in the payout's own batch. `?2` is the partner and
- * `?3` the currency.
- */
-export const FILE_ROW = {
-  /**
-   * Condition on writing the payout (`?9` is when the file was made): the payment is still waiting,
-   * at this amount. Stops it being recorded twice under different PayPal references.
-   */
-  waiting: (amount: string) => `EXISTS (SELECT 1 FROM paypal_file_rows WHERE partner_id = ?2 AND currency = ?3
-    AND made_at = ?9 AND payout_id IS NULL AND amount_cents = ${amount})`,
-  /** Marks the payment recorded, if payout `?1` was written, with `?4` when the file was made. */
-  paid: `UPDATE paypal_file_rows SET payout_id = ?1
-    WHERE partner_id = ?2 AND currency = ?3 AND made_at = ?4 AND payout_id IS NULL
-      AND EXISTS (SELECT 1 FROM payouts WHERE id = ?1)`,
-}
+/** SQL that is true while a partner's payment in the file made at `at` is waiting, at this amount. */
+export const isWaiting = (p: { partnerId: string; currency: string; at: string; amount: string }) =>
+  `EXISTS (SELECT 1 FROM paypal_file_rows w WHERE w.partner_id = ${p.partnerId} AND w.currency = ${p.currency}
+    AND w.made_at = ${p.at} AND w.payout_id IS NULL AND w.amount_cents = ${p.amount})`
 
-/** The amount of the partner's payment still waiting in that file, or null. */
-export async function waitingCents(env: Env, partnerId: number, currency: string, at: string): Promise<number | null> {
+/** SQL that is true while a partner has a payment waiting in the currency's file. */
+export const inOpenFile = (partnerId: string, currency: string) =>
+  `EXISTS (SELECT 1 FROM paypal_file_rows w WHERE w.partner_id = ${partnerId} AND w.currency = ${currency} AND w.payout_id IS NULL)`
+
+/** The amount of the partner's payment still waiting in the currency's file, or null. `at` is when the file was made. */
+export async function waitingCents(
+  env: Env,
+  partnerId: number,
+  currency: string,
+  at: string | null = null,
+): Promise<number | null> {
   const row = await env
     .DB!.prepare(
-      "SELECT amount_cents FROM paypal_file_rows WHERE partner_id = ? AND currency = ? AND made_at = ? AND payout_id IS NULL",
+      "SELECT amount_cents FROM paypal_file_rows WHERE partner_id = ?1 AND currency = ?2 AND (?3 IS NULL OR made_at = ?3) AND payout_id IS NULL",
     )
     .bind(partnerId, currency, at)
     .first<{ amount_cents: number }>()

@@ -106,6 +106,35 @@ test("the owner sends PayPal a file, and records its payment when a refund has c
   await expect(owner.getByRole("row", { name: /Sarah/ })).toContainText("-$30.00")
 })
 
+test("the owner records several payments made outside PayPal in one go", async ({ owner, world }) => {
+  await world.addPartner(SARAH, "sarah")
+  await world.addPartner("tom@example.com", "tomtom", null)
+  await world.addPartner("ana@example.com", "anabel")
+  await world.sell("sarah", 10_000, "pi_1")
+  await world.sell("tomtom", 20_000, "pi_2")
+  await world.sell("anabel", 30_000, "pi_3")
+  await world.endHolds()
+
+  await owner.goto("/admin/payouts")
+  await owner.getByRole("link", { name: "Record USD payments together" }).click()
+  await owner.getByRole("checkbox", { name: "Sarah, $30.00" }).check()
+  await owner.getByRole("checkbox", { name: "Tomtom, $60.00" }).check()
+  await owner.getByLabel("Paid with").selectOption({ label: "Another way" })
+  await owner.getByLabel("Reference", { exact: true }).fill("Wise March")
+  await owner.getByLabel("Own reference for Tomtom").fill("WISE-77")
+  await owner.getByRole("button", { name: "Review" }).click()
+  await expect(owner.getByRole("heading", { name: "Record 2 payments, $90.00?" })).toBeVisible()
+  await owner.getByRole("button", { name: "Go back" }).click()
+  await expect(owner.getByRole("checkbox", { name: "Sarah, $30.00" })).toBeChecked()
+  await owner.getByRole("button", { name: "Review" }).click()
+  await owner.getByRole("button", { name: "Record 2 payments" }).click()
+
+  await expect(owner.getByText("Recorded 2 payouts, $90.00. The partners were emailed.")).toBeVisible()
+  await expect(owner.getByRole("row", { name: /Anabel/ })).toContainText("$90.00")
+  await expect(owner.getByRole("row", { name: /Sarah|Tomtom/ })).toHaveCount(0)
+  expect((await world.mailTo("tom@example.com", /paid you \$60\.00/)).text).toContain("The reference is WISE-77.")
+})
+
 test("a partner makes a campaign, copies its link, and sees the sale it brings", async ({ page, world }) => {
   await page.context().grantPermissions(["clipboard-read", "clipboard-write"], { origin: PROGRAM })
   await world.addPartner(SARAH, "sarah")

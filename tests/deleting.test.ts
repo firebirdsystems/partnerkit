@@ -48,6 +48,7 @@ it("removes a former partner's details and keeps the accounts", () => {
       ('samx-a', 12, '2026', 'Sam news'), ('samx-b', 12, '2026', 'Campaign 2');
     INSERT INTO feed_tokens (token_hash, partner_id, created_at, revoked_at, label) VALUES ('t', 12, '1', '2', 'Sam laptop');
     INSERT INTO payouts (id, partner_id, amount_cents, currency, paypal_ref, paid_at, created_by) VALUES ('p1', 12, 5, 'usd', 'r', '2026', 'a');
+    INSERT INTO payout_emails (payout_id, paypal, paypal_email, state) VALUES ('p1', 1, 'sam-pay@example.com', 'failed');
     INSERT INTO paypal_file_rows VALUES ('usd', 12, 'sam-pay@example.com', 5, '2026', 'p1');
     INSERT INTO login_links (token_hash, partner_id, created_at, expires_at, purpose, new_email) VALUES ('h', 12, '1', '2', 'email_change', 'sam-new@example.com');
     INSERT INTO notices (id, subject, body, created_at, created_by) VALUES ('n', 's', 'b', '2026', 'a');
