@@ -27,7 +27,8 @@ function outcome(r: ReferralDetail): string {
     return `Held until ${esc(day(r.payable_at))}, so that a refund or chargeback can settle first. Then it becomes payable.`
   if (r.state === "payable") return "Payable: it goes out with your next payout, once your balance reaches the minimum."
   if (r.state === "paid") return paidOut
-  if (r.reversed_reason === "refund") return "The customer's payment was refunded in full, so it earns nothing."
+  if (r.reversed_reason === "refund")
+    return "The customer's payment was refunded, in full or all but an amount too small to earn anything."
   if (r.reversed_reason === "dispute")
     // The ledger gives the same reason to a dispute still open and one that was lost.
     return "The customer disputed the payment with their bank and the money was taken back, so it earns nothing. If a dispute that is still open is won, the commission comes back."

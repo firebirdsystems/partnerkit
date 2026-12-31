@@ -5,8 +5,9 @@ brings sales. On the portal's **Campaigns** page they make a link for each,
 with a name ("Spring newsletter") and an ending for the code, so
 `?ref=sarah` gets a sibling, `?ref=sarah-spring`. The page then shows new
 customers, sales and earnings for each campaign, and for the plain link
-("No campaign"). The admin has a **Campaigns** page too, with every
-partner's results, the value of the sales and a CSV.
+("No campaign"). The admin's **Results** page, grouped by
+campaign, has the same for every partner, with the value of the sales and a CSV.
+It can also be [grouped by partner and product](payouts.md#results).
 
 There is nothing to set up, and your product's site needs no change.
 

@@ -13,7 +13,8 @@ import { NOTICE_PATH, continueNotice, noticeAction, noticePage, noticesPage } fr
 import { type Field, PARTNER_ACTIONS, type PartnerAction, addPartner, partnerAction } from "./partner-actions"
 import { overview, partnerPage } from "./partners"
 import { makePaypalFile, payout, payoutsPage, paypalFile } from "./payouts"
-import { campaignsCsv, campaignsPage, reversedPage, unrecordedPage, yearCsv, yearPage } from "./reports"
+import { reversedPage, unrecordedPage, yearCsv, yearPage } from "./reports"
+import { resultsCsv, resultsPage } from "./results"
 import { TEST_PATH, testAction, testPage, testsPage } from "./test"
 
 interface PageRequest {
@@ -29,8 +30,8 @@ const PAGES: Route<PageRequest>[] = [
   [/^\/admin\/partners\/(\d+)$/, ({ env, flash }, id) => partnerPage(env, flash, Number(id))],
   ["/admin/payouts", ({ env, flash }) => payoutsPage(env, flash)],
   ["/admin/payouts.csv", ({ env, query }) => paypalFile(env, query.get("currency"), query.get("at"))],
-  ["/admin/campaigns", ({ env, query }) => campaignsPage(env, query)],
-  ["/admin/campaigns.csv", ({ env, query }) => campaignsCsv(env, query)],
+  ["/admin/campaigns", ({ env, query }) => resultsPage(env, query)],
+  ["/admin/campaigns.csv", ({ env, query }) => resultsCsv(env, query)],
   ["/admin/reversed", ({ env, flash }) => reversedPage(env, flash)],
   ["/admin/unrecorded", ({ env }) => unrecordedPage(env)],
   ["/admin/email", ({ env, origin, query, flash }) => noticesPage(env, origin, query, flash)],

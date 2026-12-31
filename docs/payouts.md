@@ -41,6 +41,26 @@ a calendar year, by currency, with a file to download. It is there for tax
 reporting, such as deciding who needs a 1099 in the US; it counts a payout in
 the year of its date in UTC, and it is a list of payments, not tax advice.
 
+## Results
+
+**Results**, in the admin, shows the new customers, sales, sales value and
+commissions your partners brought. Group them by partner and product, by either
+one, or by [campaign](campaigns.md), and choose dates to narrow them. Each view
+downloads as a CSV.
+
+- **Each currency is on its own row**, and none are added together.
+- **Only payments that count for a commission are here.** Renewals after a
+  product's `months`, or after the first payment with `payments: 1`, aren't
+  recorded, so a customer may have paid you more than this shows.
+- **Sales value** is what customers paid for those, before tax. A sale refunded in full is
+  left out, whenever that happens, so an earlier month can go down. A partial
+  refund isn't taken off, even one that leaves too little to earn a commission.
+- **Commissions** are after refunds. A refund made after the commission was paid
+  out counts on the day it was taken back, so a period can be negative.
+- **New customers** are counted once for each partner, product and currency. One
+  who buys two products is counted in both, and so twice in a partner's total.
+- Self-referrals are left out.
+
 ## Payouts
 
 A balance under $25 rolls over to the next month. `minimumPayout: 50` in

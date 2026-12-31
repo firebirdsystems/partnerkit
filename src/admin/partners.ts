@@ -302,7 +302,7 @@ ${
 }
 <h2>Campaigns</h2>
 <p class="muted">Codes they made in the portal, each for one place they post their link. All of them credit this partner, archived or not,
-and stop with the partner if you disable them. Their results are under <a href="/admin/campaigns?partner=${p.id}">Campaigns</a>.</p>
+and stop with the partner if you disable them. Their results are under <a href="/admin/campaigns?partner=${p.id}&amp;by=campaign">Results</a>.</p>
 ${table(["Name", "Code", "Created", "State"], campaignRows)}
 <h2>Commissions</h2>
 ${table(["Paid", "Product", "Plan", "Amount", "State", "Stripe id", "Customer"], commissions.map(commissionCells), [3])}

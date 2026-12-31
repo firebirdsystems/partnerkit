@@ -5,7 +5,7 @@ import { page } from "../html"
 const NAV: [string, string][] = [
   ["/admin", "Partners"],
   ["/admin/payouts", "Payouts"],
-  ["/admin/campaigns", "Campaigns"],
+  ["/admin/campaigns", "Results"],
   ["/admin/reversed", "Reversed"],
   ["/admin/unrecorded", "Not recorded"],
   ["/admin/email", "Email partners"],

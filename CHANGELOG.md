@@ -10,6 +10,15 @@ the template's `npm run deploy` applies it before the new code goes up.
 
 ## Unreleased
 
+- **Results by partner and product.** The admin's Campaigns page is now called
+  Results, and shows new customers, sales, sales value and commissions by partner,
+  by product or by both, with totals for each currency and a CSV of each view.
+  Results by campaign are still there, under "Group by". The address is the same.
+  See [Results](docs/payouts.md#results).
+- Fixed: a small sale refunded in part could drop out of the sales and customers
+  counted in the portal, the feed and results by campaign, when what was left of
+  its commission rounded to nothing. Now only a sale whose whole payment was
+  refunded or disputed is left out. No amounts owed change.
 - Fixed: the currency box under "Record a payment already sent", on a partner's
   page in the admin, had no label for screen readers.
 

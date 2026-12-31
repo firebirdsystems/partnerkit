@@ -2,7 +2,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
 import { recordPayout, recordSale } from "../src/commissions"
 import { configure, program } from "../src/config"
 import { summaryFor } from "../src/partner-data"
-import { insertCommission } from "./helpers/fixtures"
+import { insertCommission, refundCharge } from "./helpers/fixtures"
 import { harness, type Harness } from "./helpers/portal-harness"
 import { setTerms } from "./helpers/terms"
 
@@ -64,6 +64,7 @@ describe("overview", () => {
       state: "reversed",
       reversed_reason: "refund",
     })
+    refundCharge(h.db, "pi_4")
     insertCommission(h.db, {
       id: "pi_2",
       partner_id: id,
@@ -98,6 +99,7 @@ describe("overview", () => {
       earned_cents: -3000,
       state: "payable",
     })
+    refundCharge(h.db, "pi_full")
     insertCommission(h.db, { id: "pi_part", partner_id: id, customer_ref: "cus_2", state: "paid" })
     insertCommission(h.db, {
       id: "pi_part:adj:1",
@@ -237,7 +239,7 @@ describe("one commission", () => {
   })
 
   it.each([
-    ["refund", 0, "The customer's payment was refunded in full"],
+    ["refund", 0, "The customer's payment was refunded, in full or all but an amount too small to earn anything."],
     ["dispute", 0, "The customer disputed the payment with their bank and the money was taken back"],
     ["self_referral", 3000, "The purchase was made with your own email address"],
   ])("shows a sale reversed for a %s as earning nothing", async (reason, amount, sentence) => {

@@ -190,6 +190,28 @@ test.describe("a program with terms of its own", () => {
   })
 })
 
+test("the owner sees what each partner and product brought, and downloads it", async ({ owner, world }) => {
+  await world.addPartner(SARAH, "sarah")
+  await world.addPartner("tom@example.com", "tomtom")
+  await world.sell("sarah", 10_000, "pi_1")
+  await world.sell("sarah", 5_000, "pi_2")
+  await world.sell("tomtom", 20_000, "pi_3")
+
+  await owner.goto("/admin")
+  await owner.getByRole("link", { name: "Results" }).click()
+  await expect(owner.getByRole("row", { name: `Sarah ${SARAH} Harbor 2 2 $150.00 $45.00` })).toBeVisible()
+  await expect(owner.getByRole("row", { name: "USD 3 3 $350.00 $105.00" })).toBeVisible()
+  await owner.getByLabel("Group by").selectOption({ label: "Product" })
+  await owner.getByRole("button", { name: "Show" }).click()
+  await expect(owner.getByLabel("Group by")).toHaveValue("product")
+  await expect(owner.getByRole("row", { name: "Harbor 3 3 $350.00 $105.00" })).toBeVisible()
+  const [download] = await Promise.all([
+    owner.waitForEvent("download"),
+    owner.getByRole("link", { name: "Download as a file" }).click(),
+  ])
+  expect(download.suggestedFilename()).toBe("results-by-product.csv")
+})
+
 test("a sign-in link works once", async ({ page, world }) => {
   await world.addPartner(SARAH, "sarah")
   await signIn(page, world, SARAH)

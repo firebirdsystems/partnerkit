@@ -28,3 +28,13 @@ export function insertCommission(db: { raw: DatabaseSync }, row: Record<string, 
     .prepare(`INSERT INTO commissions (${cols.join(", ")}) VALUES (${cols.map(() => "?").join(", ")})`)
     .run(...Object.values(full))
 }
+
+/** Records that the whole payment for an inserted sale was refunded, and leaves its commission rows alone. */
+export function refundCharge(db: { raw: DatabaseSync }, sale: string) {
+  db.raw.prepare("UPDATE commissions SET payment_intent = ?1 WHERE id = ?1").run(sale)
+  db.raw
+    .prepare(
+      "INSERT INTO charges (id, payment_intent, amount, amount_refunded, refunded_at, updated_at) VALUES (?, ?, 1, 1, 1, 'x')",
+    )
+    .run(`ch_${sale}`, sale)
+}

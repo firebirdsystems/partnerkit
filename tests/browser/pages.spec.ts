@@ -18,6 +18,7 @@ const ADMIN = [
   "/admin/partners/1",
   "/admin/payouts",
   "/admin/campaigns",
+  "/admin/campaigns?by=campaign",
   "/admin/reversed",
   "/admin/unrecorded",
   "/admin/email",

@@ -730,48 +730,69 @@ export async function recordRefundFailure(
 }
 
 /**
- * CTEs shared by the reconcile statements: the charge, and what each sale on it should earn now.
- * Refunds and open or lost disputes each take off their share. Inquiries (warning_*) and won or
- * prevented disputes take nothing.
+ * CTEs for one charge, `ch`, and what of it was refunded and disputed. Open and lost disputes count;
+ * inquiries (warning_*) and won or prevented disputes don't. Arguments are columns or bind parameters.
  */
-const TARGETS = `
-  c AS (
-    SELECT * FROM charges WHERE id = ?1 OR (?2 IS NOT NULL AND payment_intent = ?2)
+const chargeCtes = (chargeId: string, paymentIntent: string) => `
+  found AS (
+    SELECT *, coalesce(id = ${chargeId}, 0) AS named FROM charges
+    WHERE id = ${chargeId} OR (${paymentIntent} IS NOT NULL AND payment_intent = ${paymentIntent})
     -- The charge named, when there is one, over another charge on the same payment intent.
-    ORDER BY coalesce(id = ?1, 0) DESC, updated_at DESC LIMIT 1
+    ORDER BY named DESC, updated_at DESC LIMIT 1
   ),
   -- Refunds in Stripe's last reported total that have since failed or been
   -- cancelled. "later" failed after the report. "tied" failed in the same
   -- second and are assumed to be in the total if they fit. That is a guess,
   -- which settleRefundTotals (stripe/charges.ts) replaces with Stripe's own total.
   f AS (
-    SELECT coalesce(SUM(CASE WHEN f.failed_at > c.refunded_at THEN f.amount END), 0) AS later,
-      coalesce(SUM(CASE WHEN f.failed_at = c.refunded_at THEN f.amount END), 0) AS tied
-    FROM c LEFT JOIN refund_failures f ON f.charge_id = c.id AND f.created <= c.refunded_at
+    SELECT coalesce(SUM(CASE WHEN f.failed_at > found.refunded_at THEN f.amount END), 0) AS later,
+      coalesce(SUM(CASE WHEN f.failed_at = found.refunded_at THEN f.amount END), 0) AS tied
+    FROM found LEFT JOIN refund_failures f ON f.charge_id = found.id AND f.created <= found.refunded_at
   ),
   ch AS (
-    SELECT c.id, c.payment_intent, c.amount,
+    SELECT found.id, found.payment_intent, found.amount,
       coalesce((SELECT SUM(d.amount) FROM disputes d
-        WHERE d.charge_id = c.id AND d.status IN (${TAKING_DISPUTES_SQL})), 0) AS disputed,
+        WHERE d.charge_id = found.id AND d.status IN (${TAKING_DISPUTES_SQL})), 0) AS disputed,
       -- A tied failure larger than what is left of the total can't be in it.
       -- Kept between nothing and the whole charge, so no mix of reports can
       -- raise a commission above what the sale earned.
-      max(0, min(coalesce(c.amount, c.amount_refunded), c.amount_refunded - f.later
-        - CASE WHEN f.tied <= c.amount_refunded - f.later THEN f.tied ELSE 0 END)) AS refunded
-    FROM c, f
-  ),
-  -- What went back, out of what was paid. A refunded part can be disputed as
-  -- well, so together they can pass the total. One payment can pay several
-  -- invoices, so until the charge's amount is known, the total is what all
-  -- the sales on it were paid. If that isn't known either, a dispute is taken
-  -- to be for the whole charge.
-  s AS (
-    SELECT m.id, m.earned_cents, ch.disputed, ch.refunded + ch.disputed AS back,
-      coalesce(ch.amount,
+      max(0, min(coalesce(found.amount, found.amount_refunded), found.amount_refunded - f.later
+        - CASE WHEN f.tied <= found.amount_refunded - f.later THEN f.tied ELSE 0 END)) AS refunded
+    FROM found, f
+  )`
+
+/**
+ * SQL for what was paid on `ch`. One payment can pay several invoices, so until the charge's amount
+ * is known, it is what all the sales on it were paid. If that isn't known either, a dispute is taken
+ * to be for the whole charge.
+ */
+const CHARGE_TOTAL = `coalesce(ch.amount,
         (SELECT CASE WHEN COUNT(*) = COUNT(p.charged_cents) THEN SUM(p.charged_cents) END FROM commissions p
           WHERE +p.parent_id IS NULL
             AND (p.charge_id = ch.id OR (ch.payment_intent IS NOT NULL AND p.payment_intent = ch.payment_intent))),
-        ch.disputed) AS total
+        ch.disputed)`
+
+/** SQL that is true when all of a payment went back. A total of 0 isn't known: its dispute was won. */
+const allBack = (back: string, total: string) => `(${total} > 0 AND ${back} >= ${total})`
+
+/**
+ * SQL that is true when the whole payment for sale `sale` went back, by refunds and disputes. Null
+ * when no refund or dispute has named its charge. The commission can't tell: a small one rounds to
+ * nothing while part of the payment is still kept.
+ */
+export const wentBack = (sale: string) =>
+  `(WITH ${chargeCtes(`${sale}.charge_id`, `${sale}.payment_intent`)}
+    SELECT ${allBack("back", "total")} FROM (SELECT ch.refunded + ch.disputed AS back, ${CHARGE_TOTAL} AS total FROM ch))`
+
+/**
+ * CTEs shared by the reconcile statements: the charge, and what each sale on it should earn now.
+ * Refunds and disputes each take off their share.
+ */
+const TARGETS = `${chargeCtes("?1", "?2")},
+  -- What went back, out of what was paid. A refunded part can be disputed as
+  -- well, so together they can pass the total.
+  s AS (
+    SELECT m.id, m.earned_cents, ch.disputed, ch.refunded + ch.disputed AS back, ${CHARGE_TOTAL} AS total
     FROM commissions m JOIN ch ON m.charge_id = ch.id OR (ch.payment_intent IS NOT NULL AND m.payment_intent = ch.payment_intent)
     WHERE +m.parent_id IS NULL AND coalesce(m.reversed_reason, '') NOT IN (${OWN_REASONS_SQL})
   ),
@@ -784,7 +805,7 @@ const TARGETS = `
   t AS (
     SELECT id, earns, disputed,
       -- A sale that earned nothing (a 0% rate) is reversed only when all of its charge went back.
-      CASE WHEN earns = 0 AND (earned_cents > 0 OR (total > 0 AND back >= total))
+      CASE WHEN earns = 0 AND (earned_cents > 0 OR ${allBack("back", "total")})
         THEN CASE WHEN disputed > 0 THEN 'dispute' ELSE 'refund' END END AS reason
     FROM e
   )`

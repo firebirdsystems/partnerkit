@@ -1,6 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
 import { type CampaignStat, campaignStats, recordVisit } from "../src/campaigns"
-import { recordPayout, recordSale } from "../src/commissions"
+import { recordPayout, recordRefundFailure, recordSale, updateCharge } from "../src/commissions"
 import { configure, program } from "../src/config"
 import type { Env } from "../src/env"
 import { PartnerLookup } from "../src/index"
@@ -8,7 +8,7 @@ import { summaryFor } from "../src/partner-data"
 import { startTest } from "../src/test-referral"
 import { sale, sub } from "./helpers/commissions-harness"
 import { createD1 } from "./helpers/d1"
-import { insertCommission } from "./helpers/fixtures"
+import { insertCommission, refundCharge } from "./helpers/fixtures"
 import { addPartner } from "./helpers/ledger"
 
 const EXAMPLE = program()
@@ -161,23 +161,15 @@ describe("results by campaign", () => {
   it("takes a refund off the campaign the sale came by, before the payout and after it", async () => {
     await recordSale(env, sale({ id: "pi_1", code: "sarah-spring", customerRef: "cus_1" }))
     await recordSale(env, sale({ id: "pi_2", code: "sarah-spring", customerRef: "cus_2", paymentIntent: "pi_2" }))
+    const refund = (id: string) =>
+      updateCharge(env, { id: `ch_${id}`, paymentIntent: id, refunded: { of: 10000, amount: 10000, at: 1 } })
     // Reversed before it was paid out.
-    db.raw.prepare("UPDATE commissions SET state = 'reversed', reversed_reason = 'refund' WHERE id = 'pi_1'").run()
+    await refund("pi_1")
     expect(lines(await campaignStats(env))).toEqual(["Spring harbor: null, usd 1 1 3000"])
     // Refunded in full after it was paid out: a row of its own takes it back.
     db.raw.prepare("UPDATE commissions SET state = 'payable' WHERE id = 'pi_2'").run()
     await recordPayout(env, sarah, "usd", "PP-1", "admin@works.example")
-    insertCommission(db, {
-      id: "pi_2:adj:1",
-      parent_id: "pi_2",
-      partner_id: sarah,
-      code: "sarah-spring",
-      customer_ref: "cus_2",
-      basis_cents: 0,
-      earned_cents: -3000,
-      amount_cents: -3000,
-      state: "payable",
-    })
+    await refund("pi_2")
     expect(lines(await campaignStats(env))).toEqual(["Spring harbor: null, usd 0 0 0"])
   })
 
@@ -192,6 +184,7 @@ describe("results by campaign", () => {
       earned_cents: -3000,
       amount_cents: -3000,
     })
+    refundCharge(db, "pi_1")
     const april = "2026-04-01T00:00:00.000Z"
     expect(lines(await campaignStats(env, { to: april }))).toEqual(["Spring harbor: null, usd 0 0 3000"])
     expect(lines(await campaignStats(env, { from: april }))).toEqual(["Spring harbor: null, usd 0 0 -3000"])
@@ -384,6 +377,93 @@ describe("customers to set against clicks", () => {
   })
 })
 
+describe("a sale too small for its commission to survive a partial refund", () => {
+  // 3 cents at 30% earns 1 cent, and with 2 cents refunded, nothing.
+  const refunded = (amount: number, at: number) =>
+    updateCharge(env, { id: "ch_1", paymentIntent: "pi_1", refunded: { of: 3, amount, at } })
+  /** New customers, sales, sales value and commissions, once the partner's own totals are seen to agree. */
+  async function counted() {
+    const [stat] = await campaignStats(env)
+    const { referrals, sales, revenue, earned } = stat!.totals[0]!
+    const [own] = await summaryFor(env, sarah, "2000-01-01T00:00:00.000Z")
+    expect(own!.lifetime).toMatchObject({ referrals, paid_sales: sales, earned })
+    return [referrals, sales, revenue, earned]
+  }
+
+  it.each(["before", "after"])("counts until all of it is refunded, %s the payout", async (when) => {
+    await recordSale(env, sale({ basisCents: 3, chargedCents: 3 }))
+    if (when === "after") db.raw.exec("UPDATE commissions SET state = 'paid'")
+    expect(await counted()).toEqual([1, 1, 3, 1])
+    await refunded(2, 10)
+    expect(await counted()).toEqual([1, 1, 3, 0])
+    await refunded(3, 20)
+    expect(await counted()).toEqual([0, 0, 0, 0])
+    // The last refund fails.
+    await recordRefundFailure(env, { id: "re_1", chargeId: "ch_1", amount: 1, created: 15, failedAt: 30 })
+    expect(await counted()).toEqual([1, 1, 3, 0])
+    // What was left is disputed.
+    await updateCharge(env, {
+      id: "ch_1",
+      paymentIntent: "pi_1",
+      dispute: { id: "dp_1", amount: 1, status: "lost", at: 40 },
+    })
+    expect(await counted()).toEqual([0, 0, 0, 0])
+  })
+
+  it("is still the customer's first, so the next is a renewal", async () => {
+    await recordSale(
+      env,
+      sale({ basisCents: 3, chargedCents: 3, customerRef: "cus_1", paidAt: "2026-03-05T00:00:00.000Z" }),
+    )
+    const next = { id: "pi_2", paymentIntent: "pi_2", customerRef: "cus_1", paidAt: "2026-04-05T00:00:00.000Z" }
+    await recordSale(env, sale(next))
+    await refunded(2, 10)
+    const [own] = await summaryFor(env, sarah, "2026-04-01T00:00:00.000Z")
+    expect(own!.month).toMatchObject({ referrals: 0, earned: 3000 })
+    expect(own!.renewals.month).toBe(3000)
+  })
+})
+
+describe("a dispute on a payment whose amount isn't known", () => {
+  // Recorded before charged_cents was, and only the dispute has named the charge.
+  const dispute = (status: string, at: number) =>
+    updateCharge(env, { id: "ch_1", paymentIntent: "pi_1", dispute: { id: "dp_1", amount: 10000, status, at } })
+  async function counted() {
+    const [stat] = await campaignStats(env)
+    const { referrals, sales, revenue, earned } = stat!.totals[0]!
+    const [own] = await summaryFor(env, sarah, "2000-01-01T00:00:00.000Z")
+    expect(own!.lifetime).toMatchObject({ referrals, paid_sales: sales, earned })
+    return [referrals, sales, revenue, earned]
+  }
+
+  describe.each(["held", "paid"])("with the commission %s", (state) => {
+    beforeEach(async () => {
+      await recordSale(env, sale())
+      db.raw.prepare("UPDATE commissions SET charged_cents = NULL, state = ?").run(state)
+    })
+
+    it("leaves the sale out while it is open, and brings it back when it is won", async () => {
+      await dispute("needs_response", 1)
+      expect(await counted()).toEqual([0, 0, 0, 0])
+      await dispute("won", 2)
+      expect(await counted()).toEqual([1, 1, 10000, 3000])
+    })
+
+    it("leaves the sale out when it is lost", async () => {
+      await dispute("lost", 1)
+      expect(await counted()).toEqual([0, 0, 0, 0])
+    })
+
+    it.each(["warning_needs_response", "warning_closed", "prevented"])(
+      "keeps the sale when it is %s",
+      async (status) => {
+        await dispute(status, 1)
+        expect(await counted()).toEqual([1, 1, 10000, 3000])
+      },
+    )
+  })
+})
+
 describe("how much is read", () => {
   it("is one partner's rows for one partner, never the whole program's", async () => {
     const asked: string[] = []
@@ -394,7 +474,9 @@ describe("how much is read", () => {
     for (const sql of asked) {
       const plan = (db.raw.prepare(`EXPLAIN QUERY PLAN ${sql}`).all() as { detail: string }[]).map((r) => r.detail)
       // Results already worked out are scanned; tables aren't.
-      expect(plan.filter((d) => /^SCAN (c|k|x|a|codes|clicks|commissions)\b/.test(d))).toEqual([])
+      expect(
+        plan.filter((d) => /^SCAN (c|k|x|a|p|d|codes|clicks|commissions|charges|disputes|refund_failures)\b/.test(d)),
+      ).toEqual([])
     }
   })
 })

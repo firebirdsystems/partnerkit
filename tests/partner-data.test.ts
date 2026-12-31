@@ -16,7 +16,7 @@ import {
 } from "../src/partner-data"
 import { createD1 } from "./helpers/d1"
 import { fakeEmail } from "./helpers/email"
-import { insertCommission } from "./helpers/fixtures"
+import { insertCommission, refundCharge } from "./helpers/fixtures"
 import { setTerms } from "./helpers/terms"
 
 let db: ReturnType<typeof createD1>
@@ -123,9 +123,11 @@ describe("renewals", () => {
 
   it("counts from the first sale that wasn't reversed, and leaves out a reversed renewal", async () => {
     sub("in_1", 2, { state: "reversed", reversed_reason: "refund", amount_cents: 0 })
+    refundCharge(db, "in_1")
     sub("in_2", 12)
     sub("in_3", 22)
     sub("in_4", 23, { state: "reversed", reversed_reason: "refund", amount_cents: 0 })
+    refundCharge(db, "in_4")
     expect(await renewals()).toEqual({ lifetime: 1000, month: 1000 })
   })
 
@@ -168,6 +170,7 @@ describe("renewals", () => {
 
   it("doesn't take a sale reversed before it earned for the first, even once the next is clawed back", async () => {
     sub("in_1", 2, { state: "reversed", reversed_reason: "refund", amount_cents: 0 })
+    refundCharge(db, "in_1")
     sub("in_2", 12, { state: "paid" })
     expect(await renewals()).toEqual({ lifetime: 0, month: 0 })
     sub("in_2:adj:1", 40, { parent_id: "in_2", plan: "Refund", amount_cents: -1000, earned_cents: -1000 })
@@ -176,6 +179,7 @@ describe("renewals", () => {
 
   it("doesn't take a reversed sale for the first because a payout difference hangs off it", async () => {
     sub("in_1", 2, { state: "reversed", reversed_reason: "refund", amount_cents: 0 })
+    refundCharge(db, "in_1")
     sub("in_1:adj:1", 5, { parent_id: "in_1", plan: "Payout difference", state: "paid", amount_cents: 500 })
     sub("in_1:adj:2", 5, { parent_id: "in_1", plan: "Payout difference", amount_cents: -500 })
     sub("in_2", 12)

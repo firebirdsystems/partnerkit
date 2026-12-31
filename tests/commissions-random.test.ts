@@ -5,6 +5,7 @@
 import { expect, it } from "vitest"
 import { recordPayout, recordRefundFailure, recordSale, sweep, updateCharge } from "../src/commissions"
 import type { Env } from "../src/env"
+import { stood } from "../src/partner-data"
 import { sale, setupLedger, sub, at, T0 } from "./helpers/commissions-harness"
 import { createD1 } from "./helpers/d1"
 import { addPartner, allRows } from "./helpers/ledger"
@@ -41,7 +42,8 @@ it("nets the exact share of what a customer paid and kept, whatever order events
     const db = createD1()
     const env: Env = { DB: db }
     const partner = addPartner(db, "sarah")
-    const total = 1 + below(20_000)
+    // Some so small that what is left of the commission rounds to nothing.
+    const total = 1 + below(run % 4 ? 20_000 : 9)
     const charge = { id: "ch_1", paymentIntent: "pi_1" }
     const events: (() => Promise<unknown>)[] = [() => recordSale(env, sale({ basisCents: total, chargedCents: total }))]
     let time = 1_760_000_000
@@ -78,6 +80,8 @@ it("nets the exact share of what a customer paid and kept, whatever order events
     // Whole numbers throughout, rounding a half up.
     const expected = Math.floor((2 * earned * kept + total) / (2 * total))
     expect(net(db), JSON.stringify({ run, total, refunded, disputed, rows: allRows(db) })).toBe(expected)
+    const counts = db.raw.prepare(`SELECT ${stood("c")} AS yes FROM commissions c WHERE c.parent_id IS NULL`).get()
+    expect(counts, JSON.stringify({ run, total, refunded, disputed })).toEqual({ yes: kept > 0 ? 1 : 0 })
     db.raw.close()
   }
 }, 30_000)

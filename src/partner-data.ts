@@ -4,6 +4,7 @@
  * public_id.
  */
 
+import { wentBack } from "./commissions"
 import { sendEmail, type Message } from "./email"
 import { offeredProducts, program, type ProductConfig } from "./config"
 import type { D1Database, D1PreparedStatement } from "./d1"
@@ -135,14 +136,13 @@ export const saleOf = (c: string) => {
 }
 
 /**
- * SQL that is true for a sale `c` that stood: not reversed, and not refunded in full after it was
- * paid out (that reversal is a separate adjustment row, so the sale's net is its amount plus its
- * adjustments). A sale that earned nothing to begin with (a 0% rate) stands unless reversed.
+ * SQL that is true for a sale `c` that stood: it counts for a commission, and the customer didn't get
+ * the whole payment back. One refunded in part stands even when what is left of its commission rounds
+ * to nothing, which reverses the commission.
  */
 export const stood = (c: string) =>
-  `${c}.parent_id IS NULL AND ${c}.state <> 'reversed' AND ${c}.reversed_reason IS NOT 'outside_window'
-     AND (${c}.earned_cents = 0 OR ${c}.amount_cents + coalesce(
-       (SELECT SUM(a.amount_cents) FROM commissions a WHERE a.parent_id = ${c}.id AND a.state <> 'reversed'), 0) > 0)`
+  `(${c}.parent_id IS NULL AND coalesce(${c}.reversed_reason, '') NOT IN ('self_referral', 'outside_window')
+     AND ${wentBack(c)} IS NOT 1)`
 
 /** Totals per product and currency. Self-referrals are left out; the referrals list still shows them. */
 export async function summaryFor(env: Env, partnerId: number, monthStart: string): Promise<ProductSummary[]> {
@@ -165,12 +165,12 @@ export async function summaryFor(env: Env, partnerId: number, monthStart: string
          GROUP BY product, currency, coalesce(customer_ref, sale)
        ),
        marked AS (
-         -- A renewal is a row of any sale after the customer's first that wasn't reversed.
+         -- A renewal is a row of any sale after the customer's first that stood or wasn't reversed.
          -- A sale paid out is never reversed (a clawback is a row of its own), so what a
          -- past month showed as new or renewed doesn't change when one is taken back later.
          -- Two sales can be paid in the same second: the sale's id settles which was first.
          -- Only sales are looked at: a payout difference can hang off a reversed one.
-         SELECT m.*, sale_at || ' ' || sale > MIN(CASE WHEN parent_id IS NULL AND state <> 'reversed' THEN sale_at || ' ' || sale END)
+         SELECT m.*, sale_at || ' ' || sale > MIN(CASE WHEN stood OR (parent_id IS NULL AND state <> 'reversed') THEN sale_at || ' ' || sale END)
            OVER (PARTITION BY product, currency, coalesce(customer_ref, sale)) AS renewal
          FROM m
        )

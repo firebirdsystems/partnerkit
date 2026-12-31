@@ -39,7 +39,7 @@ describe("a partner's campaigns in the admin", () => {
       ["Spring &#60;news&#62;", "SARAH-SPRING", "2026-01-02", "live"],
       ["Autumn", "SARAH-OLD", "2026-01-02", "archived 2026-02-03"],
     ])
-    expect(html).toContain(`<a href="/admin/campaigns?partner=${id}">Campaigns</a>`)
+    expect(html).toContain(`<a href="/admin/campaigns?partner=${id}&amp;by=campaign">Results</a>`)
   })
 
   it("says None for a partner who has made none", async () => {
@@ -80,7 +80,7 @@ describe("a partner's campaigns in the admin", () => {
   })
 })
 
-describe("the admin's Campaigns page", () => {
+describe("the admin's results by campaign", () => {
   function sales() {
     const id = sarah()
     const jane = t.partner({ name: "Jane <J>", email: "jane@example.com" })
@@ -100,52 +100,51 @@ describe("the admin's Campaigns page", () => {
     return { id, jane }
   }
 
-  it("is in the navigation", async () => {
-    const { html } = await t.get("/admin")
-    expect(html).toContain(`<a href="/admin/campaigns">Campaigns</a><a href="/admin/reversed">Reversed</a>`)
-  })
-
   it("shows every partner's results by link, with the value of the sales", async () => {
     const { id, jane } = sales()
-    const { html } = await t.get("/admin/campaigns")
-    expect(html).toContain("<title>Campaigns · Partners admin</title>")
+    const { html } = await t.get("/admin/campaigns?by=campaign")
+    expect(html).toContain("<title>Results · Partners admin</title>")
     expect(html).toMatch(
-      /<th>Partner<\/th><th>Campaign<\/th><th>Product<\/th><th class="num">New customers<\/th><th class="num">Sales<\/th><th class="num">Sales value<\/th><th class="num">Earned<\/th>/,
+      /<th>Partner<\/th><th>Campaign<\/th><th>Product<\/th><th class="num">New customers<\/th><th class="num">Sales<\/th><th class="num">Sales value<\/th><th class="num">Commissions<\/th>/,
     )
-    expect(textRowsAfter(html, "<h1>Campaigns")).toEqual([
-      ["Sarah", "No campaign", "Harbor", "1", "1", "$100.00", "$30.00"],
-      ["Sarah", "Spring &#60;news&#62; sarah-spring", "Harbor", "1", "1", "$50.00", "$15.00"],
-      ["Jane &#60;J&#62;", "No campaign", "Harbor", "1", "1", "€100.00", "€30.00"],
+    expect(textRowsAfter(html, "<h2>By campaign</h2>")).toEqual([
+      ["Sarah sarah@example.com", "No campaign", "Harbor", "1", "1", "$100.00", "$30.00"],
+      ["Sarah sarah@example.com", "Spring &#60;news&#62; sarah-spring", "Harbor", "1", "1", "$50.00", "$15.00"],
+      ["Jane &#60;J&#62; jane@example.com", "No campaign", "Harbor", "1", "1", "€100.00", "€30.00"],
     ])
     expect(html).toContain(`<a href="/admin/partners/${id}">Sarah</a>`)
     expect(html).toContain(`<a href="/admin/partners/${jane}">Jane &#60;J&#62;</a>`)
-    expect(html).toContain(`<p><a href="/admin/campaigns.csv">Download as a file</a></p>`)
+    expect(html).toContain(`<p><a href="/admin/campaigns.csv?by=campaign">Download as a file</a></p>`)
     expect(html).not.toContain("All partners")
   })
 
   it("narrows to one partner and to dates, and keeps both in the form and the file's link", async () => {
     const { id } = sales()
-    const { html } = await t.get(`/admin/campaigns?partner=${id}&from=2026-04-01&to=2026-04-30`)
-    expect(html).toContain(`<h1>Campaigns <span class="muted">of Sarah</span></h1>`)
-    expect(textRowsAfter(html, "<h1>Campaigns")).toEqual([
-      ["Sarah", "Spring &#60;news&#62; sarah-spring", "Harbor", "1", "1", "$50.00", "$15.00"],
+    const { html } = await t.get(`/admin/campaigns?by=campaign&partner=${id}&from=2026-04-01&to=2026-04-30`)
+    expect(html).toContain(`<h1>Results <span class="muted">of Sarah</span></h1>`)
+    expect(textRowsAfter(html, "<h2>By campaign</h2>")).toEqual([
+      ["Sarah sarah@example.com", "Spring &#60;news&#62; sarah-spring", "Harbor", "1", "1", "$50.00", "$15.00"],
     ])
     expect(html).toContain(`<form class="inline" method="get" action="/admin/campaigns">`)
     expect(html).toContain(`<input type="hidden" name="partner" value="${id}">`)
     expect(html).toContain(`<input type="date" name="from" value="2026-04-01">`)
-    expect(html).toContain(` <a href="/admin/campaigns">All partners</a>`)
     expect(html).toContain(
-      `<a href="/admin/campaigns.csv?partner=${id}&#38;from=2026-04-01&#38;to=2026-04-30">Download as a file</a>`,
+      ` <a href="/admin/campaigns?by=campaign&#38;from=2026-04-01&#38;to=2026-04-30">All partners</a>`,
+    )
+    expect(html).toContain(
+      `<a href="/admin/campaigns.csv?partner=${id}&#38;by=campaign&#38;from=2026-04-01&#38;to=2026-04-30">Download as a file</a>`,
     )
   })
 
   it("ignores a partner that isn't a number, and shows nothing for one that doesn't exist", async () => {
     sales()
     for (const partner of ["abc", "999abc", "abc999", ""])
-      expect(textRowsAfter((await t.get(`/admin/campaigns?partner=${partner}`)).html, "<h1>Campaigns")).toHaveLength(3)
-    const none = await t.get("/admin/campaigns?partner=999")
-    expect(none.html).toContain("<h1>Campaigns</h1>")
-    expect(textRowsAfter(none.html, "<h1>Campaigns")).toEqual([])
+      expect(
+        textRowsAfter((await t.get(`/admin/campaigns?by=campaign&partner=${partner}`)).html, "<h2>By campaign</h2>"),
+      ).toHaveLength(3)
+    const none = await t.get("/admin/campaigns?by=campaign&partner=999")
+    expect(none.html).toContain("<h1>Results</h1>")
+    expect(textRowsAfter(none.html, "<h2>By campaign</h2>")).toEqual([])
     expect(none.html).not.toContain("Download as a file")
   })
 
@@ -153,10 +152,20 @@ describe("the admin's Campaigns page", () => {
     const { id } = sales()
     countHarborClicks()
     t.db.raw.exec("INSERT INTO clicks (day, code, product, n) VALUES ('2026-04-02', 'sarah-spring', 'harbor', 8)")
-    const { html } = await t.get(`/admin/campaigns?partner=${id}`)
-    expect(textRowsAfter(html, "<h1>Campaigns")).toEqual([
-      ["Sarah", "No campaign", "Harbor", "0", "1", "—", "1", "$100.00", "$30.00"],
-      ["Sarah", "Spring &#60;news&#62; sarah-spring", "Harbor", "8", "1", "12.5%", "1", "$50.00", "$15.00"],
+    const { html } = await t.get(`/admin/campaigns?by=campaign&partner=${id}`)
+    expect(textRowsAfter(html, "<h2>By campaign</h2>")).toEqual([
+      ["Sarah sarah@example.com", "No campaign", "Harbor", "0", "1", "—", "1", "$100.00", "$30.00"],
+      [
+        "Sarah sarah@example.com",
+        "Spring &#60;news&#62; sarah-spring",
+        "Harbor",
+        "8",
+        "1",
+        "12.5%",
+        "1",
+        "$50.00",
+        "$15.00",
+      ],
     ])
   })
 
@@ -165,9 +174,9 @@ describe("the admin's Campaigns page", () => {
     countHarborClicks()
     t.db.raw.exec(`UPDATE commissions SET promotion_code = 'SARAH' WHERE id = 'pi_1';
       INSERT INTO clicks (day, code, product, n) VALUES ('2026-03-01', 'sarah', 'harbor', 5)`)
-    const { html } = await t.get(`/admin/campaigns?partner=${id}`)
-    expect(textRowsAfter(html, "<h1>Campaigns")[0]).toEqual([
-      "Sarah",
+    const { html } = await t.get(`/admin/campaigns?by=campaign&partner=${id}`)
+    expect(textRowsAfter(html, "<h2>By campaign</h2>")[0]).toEqual([
+      "Sarah sarah@example.com",
       "No campaign",
       "Harbor",
       "5",
@@ -186,8 +195,8 @@ describe("the admin's Campaigns page", () => {
     insertCommission(t.db, { ...over, id: "pi_4", customer_ref: "c4", currency: "eur" })
     t.db.raw.exec(`INSERT INTO clicks (day, code, product, n) VALUES
       ('2026-04-02', 'sarah-spring', 'harbor', 8), ('2026-04-02', 'sarah-old', 'harbor', 3)`)
-    const { html } = await t.get(`/admin/campaigns?partner=${id}`)
-    expect(textRowsAfter(html, "<h1>Campaigns").map((r) => r.slice(1))).toEqual([
+    const { html } = await t.get(`/admin/campaigns?by=campaign&partner=${id}`)
+    expect(textRowsAfter(html, "<h2>By campaign</h2>").map((r) => r.slice(1))).toEqual([
       ["No campaign", "Harbor", "0", "1", "—", "1", "$100.00", "$30.00"],
       ["Autumn sarah-old (archived)", "Harbor", "3", "0", "0%", "0", "—", "—"],
       ["Spring &#60;news&#62; sarah-spring", "Harbor", "8", "1", "25%", "1", "€100.00", "€30.00"],

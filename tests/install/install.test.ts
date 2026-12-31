@@ -26,6 +26,16 @@ const SECRET = "whsec_install"
 let dir: string
 let app: string
 
+/**
+ * Without the settings npm hands to the scripts it runs. Under `npm publish --dry-run`, which runs this test,
+ * they would make the pack and the install here dry runs too.
+ */
+const env = {
+  ...Object.fromEntries(Object.entries(process.env).filter(([name]) => !/^npm_config_/i.test(name))),
+  WRANGLER_SEND_METRICS: "false",
+  CI: "1",
+}
+
 /** Runs a command in the app. A failure shows what it printed. */
 function run(command: string, args: string[], cwd = app): string {
   try {
@@ -33,7 +43,7 @@ function run(command: string, args: string[], cwd = app): string {
       cwd,
       encoding: "utf8",
       stdio: ["ignore", "pipe", "pipe"],
-      env: { ...process.env, WRANGLER_SEND_METRICS: "false", CI: "1" },
+      env,
     })
   } catch (err) {
     const { stdout, stderr } = err as { stdout: string; stderr: string }
@@ -45,7 +55,10 @@ const wrangler = (...args: string[]) => run(path.join(app, "node_modules/.bin/wr
 beforeAll(() => {
   dir = mkdtempSync(path.join(tmpdir(), "partnerkit-install-"))
   app = path.join(dir, "app")
-  const [{ filename }] = JSON.parse(run("npm", ["pack", "--json", "--pack-destination", dir], ROOT))
+  // npm 12 prints an object by package name, and earlier ones a list.
+  const [{ filename }] = Object.values<{ filename: string }>(
+    JSON.parse(run("npm", ["pack", "--json", "--pack-destination", dir], ROOT)),
+  )
   const tarball = path.join(dir, filename)
   // The template comes from the package too: it is what an adopter copies.
   run("tar", ["-xzf", tarball, "-C", dir], dir)
@@ -117,7 +130,7 @@ describe("the template, installed from the packed package", () => {
         // A group of its own, so that stopping it stops workerd too.
         detached: true,
         stdio: ["ignore", "pipe", "pipe"],
-        env: { ...process.env, WRANGLER_SEND_METRICS: "false", CI: "1" },
+        env,
       })
       origin = await new Promise<string>((ready, fail) => {
         let printed = ""

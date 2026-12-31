@@ -44,6 +44,8 @@ export const test = base.extend<Fixtures>({
       args: ["--ignore-certificate-errors", `--host-resolver-rules=MAP * 127.0.0.1:${world.port}`],
     })
     await use(browser)
+    // A context's trace is kept only if it is closed before its browser.
+    for (const context of browser.contexts()) await context.close()
     await browser.close()
   },
   // eslint-disable-next-line no-empty-pattern

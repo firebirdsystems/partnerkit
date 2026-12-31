@@ -9,7 +9,7 @@ import { mkdtempSync, readdirSync, readFileSync, rmSync } from "node:fs"
 import { tmpdir } from "node:os"
 import path from "node:path"
 import { Log, LogLevel, Miniflare, Response, convertV4MiniflareOptions } from "miniflare"
-import { unstable_getMiniflareWorkerOptions, unstable_splitSqlQuery } from "wrangler"
+import { unstable_getMiniflareWorkerOptions, unstable_readConfig, unstable_splitSqlQuery } from "wrangler"
 import { signPayload } from "../../src/stripe/signature"
 
 export const PROGRAM = "https://partners.works.example"
@@ -110,7 +110,8 @@ export async function openWorld(look: Look = "plain") {
           modules: [{ type: "ESModule", path: script }],
           modulesRoot: path.dirname(script),
           bindings: {
-            ...workerOptions.bindings,
+            // Not workerOptions.bindings, which has whatever is in your .dev.vars as well.
+            ...unstable_readConfig({ config: CONFIG }).vars,
             ACCESS_AUD: AUD,
             ADMIN_EMAIL: OWNER,
             // Its own address, so that it serves the program page.
