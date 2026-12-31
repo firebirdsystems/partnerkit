@@ -8,7 +8,7 @@ include breaking changes; each one is called out here.
 A release that changes the database adds a file to `schema/`. Deploying with
 the template's `npm run deploy` applies it before the new code goes up.
 
-## Unreleased
+## 0.9.0
 
 - **Results by partner and product.** The admin's Campaigns page is now called
   Results, and shows new customers, sales, sales value and commissions by partner,

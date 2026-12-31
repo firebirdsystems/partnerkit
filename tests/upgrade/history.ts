@@ -230,4 +230,9 @@ export async function play(version: string, release: Release, db: D1Database & {
       INSERT INTO agreements VALUES (1, 'v1', 'https://works.example/terms', 'sarah@example.com', '${joined}', 'portal');
       INSERT INTO notices (id, subject, body, created_at, created_by) VALUES ('n1', 'News', 'Hello', '${joined}', 'owner@works.example');
       INSERT INTO notice_recipients (notice_id, partner_id, state, email) VALUES ('n1', 1, 'sent', 'sarah@example.com');`)
+  // As if the payout had been recorded with others, and its email had yet to go.
+  if (atLeast(version, "0.9.0"))
+    raw.exec(`
+      INSERT INTO payout_batches VALUES ('b1', '2026-09-01T09:00:00.000Z');
+      INSERT INTO payout_emails (payout_id, paypal, paypal_email) SELECT id, 1, 'sarah.pay@example.com' FROM payouts;`)
 }
