@@ -16,6 +16,7 @@ const PORTAL = [
 const ADMIN = [
   "/admin",
   "/admin/partners/1",
+  "/admin/import",
   "/admin/payouts",
   "/admin/payouts/batch?currency=usd",
   "/admin/campaigns",

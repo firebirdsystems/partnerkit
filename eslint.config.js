@@ -10,6 +10,14 @@ export default tseslint.config(
       "@typescript-eslint/no-unused-vars": ["error", { argsIgnorePattern: "^_", varsIgnorePattern: "^_" }],
     },
   },
+  {
+    files: ["bin/**"],
+    languageOptions: {
+      globals: Object.fromEntries(
+        ["process", "console", "fetch", "AbortSignal", "URLSearchParams"].map((name) => [name, "readonly"]),
+      ),
+    },
+  },
   // Tests reach into parsed JSON and fakes, where `any` says no less than a cast would.
   { files: ["tests/**"], rules: { "@typescript-eslint/no-explicit-any": "off" } },
 )

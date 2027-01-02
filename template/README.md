@@ -150,6 +150,8 @@ promotion code, or a payment you refund. Nothing is added to the ledger.
   months or the first payment only
 - [Payouts and what needs you](https://github.com/firebirdsystems/partnerkit/blob/main/docs/payouts.md): the weekly email, sales that
   weren't recorded, PayPal files, and public totals
+- [Importing partners](https://github.com/firebirdsystems/partnerkit/blob/main/docs/importing.md) from Lemon Squeezy or
+  another tool
 - [Partner terms](https://github.com/firebirdsystems/partnerkit/blob/main/docs/agreement.md): having partners accept your terms, sample terms
   to start from, and emailing your partners
 - [Deleting someone's details](https://github.com/firebirdsystems/partnerkit/blob/main/docs/deleting.md) when they ask

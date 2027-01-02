@@ -9,6 +9,7 @@ import { forgetFile } from "../paypal-file"
 import { dropPayoutEmails, retryPayoutEmails } from "../payout-emails"
 import { type Route, route } from "../routes"
 import { rememberOrigin } from "../summary"
+import { IMPORT_FORM_BYTES, IMPORT_PATH, importAction, importPage } from "./import"
 import { render } from "./layout"
 import { NOTICE_PATH, continueNotice, noticeAction, noticePage, noticesPage } from "./notices"
 import { type Field, PARTNER_ACTIONS, type PartnerAction, addPartner, partnerAction } from "./partner-actions"
@@ -30,6 +31,7 @@ interface PageRequest {
 const PAGES: Route<PageRequest>[] = [
   ["/admin", ({ env, flash }) => overview(env, flash)],
   [/^\/admin\/partners\/(\d+)$/, ({ env, flash }, id) => partnerPage(env, flash, Number(id))],
+  [IMPORT_PATH, async () => importPage()],
   ["/admin/payouts", ({ env, flash }) => payoutsPage(env, flash)],
   [BATCH_PATH, ({ env, query }) => batchPage(env, query)],
   ["/admin/payouts.csv", ({ env, query }) => paypalFile(env, query.get("currency"), query.get("at"))],
@@ -69,6 +71,7 @@ const partnerRoute = (action: PartnerAction): Route<FormRequest> => [
 
 const FORMS: Route<FormRequest>[] = [
   ["/admin/partners", ({ env, origin, field }) => addPartner(env, origin, field)],
+  [IMPORT_PATH, ({ env, field }) => importAction(env, field)],
   ...PARTNER_ACTIONS.map(partnerRoute),
   ["/admin/payouts", ({ env, origin, admin, field }) => payout(env, origin, field, admin)],
   [BATCH_PATH, ({ env, ctx, admin, field }) => batchAction(env, ctx, admin, field)],
@@ -96,6 +99,9 @@ const FORMS: Route<FormRequest>[] = [
   [TEST_PATH, ({ env, field }, product) => testAction(env, product, field("action"))],
 ]
 
+/** The forms that can be longer than readForm allows. */
+const FORM_BYTES: Record<string, number> = { [BATCH_PATH]: BATCH_FORM_BYTES, [IMPORT_PATH]: IMPORT_FORM_BYTES }
+
 export async function handleAdmin(req: Request, env: Env, ctx: ExecutionContext): Promise<Response> {
   if (!env.DB || !env.ACCESS_TEAM_DOMAIN || !env.ACCESS_AUD) return json({ error: "Not configured." }, 503)
   const admin = await accessEmail(req, env).catch((err) => {
@@ -113,7 +119,7 @@ export async function handleAdmin(req: Request, env: Env, ctx: ExecutionContext)
   }
   if (req.method === "POST") {
     // The Access cookie is sent with a form posted from another site, so require this origin.
-    const field = await readForm(req, [url.origin], path === BATCH_PATH ? BATCH_FORM_BYTES : undefined)
+    const field = await readForm(req, [url.origin], FORM_BYTES[path])
     if (field instanceof Response) return field
     return route(FORMS, path, { env, ctx, origin: url.origin, admin, field })
   }

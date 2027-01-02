@@ -76,6 +76,10 @@ describe("the template, installed from the packed package", () => {
     expect(installed.dependencies ?? {}).toEqual({})
   })
 
+  it("has the partnerkit command", () => {
+    expect(run("npx", ["partnerkit", "--help"])).toContain("npx partnerkit lemonsqueezy")
+  })
+
   it("typechecks, as the README's step 2 sets it up", () => {
     wrangler("types")
     writeFileSync(

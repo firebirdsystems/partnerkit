@@ -23,7 +23,7 @@ const WELCOME_LINK_TTL = 7 * DAY_MS
  * Refused even if no test has the code yet: a later test could be given it, and would then claim
  * the partner's sales.
  */
-const TEST_CODE_HELP =
+export const TEST_CODE_HELP =
   "Codes like test-ab12cd34ef are kept for test referrals, so that one can't be a partner's. Choose another."
 
 export async function addPartner(env: Env, origin: string, field: Field): Promise<Response> {
@@ -94,7 +94,7 @@ const welcomeNote = (sent: boolean) =>
   sent ? " Welcome email sent." : " The welcome email failed; use Resend welcome on their page."
 
 /** "22.5" becomes 2250 basis points. "" is null (use the program's rate); undefined is invalid. */
-function parseRate(value: string): number | null | undefined {
+export function parseRate(value: string): number | null | undefined {
   if (value === "") return null
   if (!/^\d{1,3}(\.\d{1,2})?$/.test(value)) return undefined
   const bps = Math.round(Number(value) * 100)

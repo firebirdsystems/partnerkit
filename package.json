@@ -22,7 +22,11 @@
     ".": "./src/index.ts",
     "./site": "./src/site.ts"
   },
+  "bin": {
+    "partnerkit": "bin/partnerkit.mjs"
+  },
   "files": [
+    "bin",
     "src",
     "docs",
     "schema",

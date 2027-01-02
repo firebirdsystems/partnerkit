@@ -173,6 +173,28 @@ describe("captureReferral", () => {
   })
 })
 
+describe("links from before, with another parameter", () => {
+  // As docs/importing.md has it, for partners brought from Lemon Squeezy.
+  const isPartner = async (code: string) => ["1234", "sarah"].includes(code)
+  const capture = async (req: Request) => {
+    const referral = await captureKnownReferral(req, isPartner)
+    return referral.setCookies.length ? referral : captureKnownReferral(req, isPartner, { param: "aff" })
+  }
+
+  it.each([
+    ["an old link", "?aff=1234", undefined, "1234", true],
+    ["a new link", "?ref=sarah", undefined, "sarah", true],
+    ["both, where ref counts", "?ref=sarah&aff=1234", undefined, "sarah", true],
+    ["an old link beside another site's ref", "?ref=producthunt&aff=1234", undefined, "1234", true],
+    ["an old link that is nobody's, keeping the cookie", "?aff=9999", "ref=sarah", "sarah", false],
+    ["no link", "", "ref=1234", "1234", false],
+  ])("takes %s", async (_, query, cookie, code, sets) => {
+    const referral = await capture(page(`https://p.example/${query}`, cookie))
+    expect(referral.code).toBe(code)
+    expect(referral.setCookies.length > 0).toBe(sets)
+  })
+})
+
 describe("captureKnownReferral", () => {
   const partners = (code: string) => (code === "sarah" || code === "dana1" ? { code, name: "P" } : null)
 

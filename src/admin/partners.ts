@@ -121,7 +121,8 @@ ${table(["Name", "Code", "Status", "Held", "Payable", "Paid out", ...(agreement 
   <input name="paypal_email" type="email" placeholder="PayPal email (optional)">
   <input name="code" placeholder="Code, e.g. SARAH" required pattern="${CODE_PATTERN}">
   <button>Add as active partner</button>
-</form>`,
+</form>
+<p><a href="/admin/import">Import many from a CSV</a></p>`,
   )
 }
 

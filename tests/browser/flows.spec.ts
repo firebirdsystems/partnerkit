@@ -249,3 +249,27 @@ test("a sign-in link works once", async ({ page, world }) => {
   await page.getByRole("button", { name: "Sign in to the partner portal" }).click()
   await expect(page.getByText("That sign-in link has expired or was already used.")).toBeVisible()
 })
+
+test("the owner brings partners from another tool, and one signs in and earns at their own rate", async ({
+  page,
+  owner,
+  world,
+}) => {
+  await owner.goto("/admin")
+  await owner.getByRole("link", { name: "Import many from a CSV" }).click()
+  const csv = owner.getByLabel("Partners", { exact: true })
+  await csv.fill(`name,email,code,rate:harbor\nSarah,${SARAH},1234,45\nTom,tom@example.com,abc,`)
+  await owner.getByRole("button", { name: "Review" }).click()
+  await expect(owner.getByRole("alert")).toContainText("Line 3: Codes are 4–64")
+  await csv.fill((await csv.inputValue()).replace("abc,", "tomd,"))
+  await owner.getByRole("button", { name: "Review" }).click()
+  await expect(owner.getByRole("heading", { name: "Add 2 partners?" })).toBeVisible()
+  await expect(owner.getByRole("row", { name: /Sarah/ })).toContainText("45%")
+  await owner.getByRole("button", { name: "Add 2 partners" }).click()
+  await expect(owner.getByText(/^Added 2 partners\./)).toBeVisible()
+
+  await signIn(page, world, SARAH)
+  expect(await world.sell("1234", 10_000)).toBe("recorded")
+  await page.getByRole("link", { name: "Referrals" }).click()
+  await expect(page.getByRole("row", { name: /Harbor/ })).toContainText("$45.00")
+})
