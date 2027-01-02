@@ -107,3 +107,5 @@ See [SECURITY.md](SECURITY.md) for how to report a problem.
 ## Licence
 
 MIT.
+
+[![As seen on Open Source Alternatives](https://www.opensourcealternatives.to/badge-osa.svg)](https://www.opensourcealternatives.to)
