@@ -8,7 +8,7 @@ include breaking changes; each one is called out here.
 A release that changes the database adds a file to `schema/`. Deploying with
 the template's `npm run deploy` applies it before the new code goes up.
 
-## Unreleased
+## 0.10.0
 
 - **Import partners.** The admin can add many partners at once from a CSV, with their
   codes and their own rates or amounts, after a review. Nobody is emailed until you
@@ -16,6 +16,7 @@ the template's `npm run deploy` applies it before the new code goes up.
 - **From Lemon Squeezy.** `npx partnerkit lemonsqueezy` writes a store's active
   affiliates to a CSV for that page, with rates worked out from past orders. See
   [From Lemon Squeezy](docs/importing.md#from-lemon-squeezy).
+- No database changes.
 
 ## 0.9.0
 

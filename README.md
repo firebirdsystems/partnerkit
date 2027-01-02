@@ -23,7 +23,8 @@ stays in your own database.
   as long as a subscription lasts, or on the first payment only.
 - **An admin** behind Cloudflare Access: applications, partners, per-partner
   rates, payouts recorded against what is payable, and what each partner was
-  paid in a year. Partners get an email when you record a payout, and you get
+  paid in a year. Partners can be [imported](docs/importing.md) from Lemon
+  Squeezy or another tool. Partners get an email when you record a payout, and you get
   one a week when something is waiting for you.
 - **A program page** with your terms and an application form, served when
   the config's `site` is the service itself, for a company with no site of
